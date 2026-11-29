@@ -1728,7 +1728,44 @@ impl SessionManager {
     Self::snapshot_from_locked(&locked)
   }
 
+  /// macOS 唤醒崩溃缓解（v0.10.2）：2026-11-29 的崩溃报告显示，进程是被
+  /// Network.framework 自己的 networkd settings 通知回调杀死的——唤醒时
+  /// 系统广播网络配置变化，回调持锁期间懒创建隐式 nw_context、又去读
+  /// 设置，递归抢同一把 os_unfair_lock 触发 abort（报告 ASI 原文
+  /// "Trying to recursively lock an os_unfair_lock"），崩溃时应用自身
+  /// 线程全部空闲。对策：启动时在正常线程上主动创建并启动一个
+  /// NWPathMonitor，把这条懒初始化在启动阶段消费掉，唤醒回调里不再
+  /// 走 init 路径。全程 best-effort：类缺失（旧系统）静默跳过。
+  #[cfg(target_os = "macos")]
+  fn init_network_path_monitor() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+      extern "C" {
+        fn dispatch_queue_create(
+          label: *const std::os::raw::c_char,
+          attr: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+      }
+      let Some(cls) = objc2::runtime::AnyClass::get(c"NWPathMonitor") else {
+        return;
+      };
+      let monitor: objc2::rc::Retained<objc2::runtime::AnyObject> = objc2::msg_send![cls, new];
+      let label = std::ffi::CString::new("com.maam.network-monitor").unwrap();
+      let queue = dispatch_queue_create(label.as_ptr(), std::ptr::null_mut());
+      if queue.is_null() {
+        return;
+      }
+      let _: () = objc2::msg_send![&monitor, startWithQueue: queue];
+      // 进程级保活：监视器活到进程结束即可，故意不释放。
+      std::mem::forget(monitor);
+    });
+  }
+
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
+
+    #[cfg(target_os = "macos")]
+    Self::init_network_path_monitor();
 
     self.ensure_notification_authorization(app).await;
 
@@ -1737,10 +1774,21 @@ impl SessionManager {
     let mgr_periodic = Arc::clone(self);
     let app_periodic = app.clone();
     tauri::async_runtime::spawn(async move {
-      let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(5 * 60));
+      let period = tokio::time::Duration::from_secs(5 * 60);
+      let mut interval = tokio::time::interval(period);
       interval.tick().await;
+      let mut last_wall = std::time::SystemTime::now();
       loop {
         interval.tick().await;
+        // 唤醒检测：墙钟跳变远超周期说明机器刚从待机醒来，等网络与系统
+        // 服务安定 20 秒再同步，避免唤醒瞬间一堆网络动作扎堆。
+        let now_wall = std::time::SystemTime::now();
+        let gap = now_wall.duration_since(last_wall).unwrap_or(period);
+        last_wall = now_wall;
+        if gap > period * 3 {
+          tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+          last_wall = std::time::SystemTime::now();
+        }
         mgr_periodic.trigger_silent_sync(&app_periodic, false).await;
       }
     });
