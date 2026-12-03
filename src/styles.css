@@ -1883,3 +1883,14 @@ img.chip-logo, .logo-letter.chip-logo { width: 18px; height: 18px; font-size: 11
 }
 .group-input-row textarea { flex: 1; resize: none; }
 .group-empty { color: var(--text-muted); font-size: 12.5px; padding: 14px 6px; line-height: 1.6; }
+
+/* 自定义服务 chip 上的删除叉 */
+.chip-x {
+  margin-left: 3px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0.5;
+}
+.chip-x:hover { opacity: 1; color: var(--danger); background: rgba(0, 0, 0, 0.08); }

@@ -5599,13 +5599,40 @@ impl SessionManager {
     Ok(Self::snapshot_from_locked(&locked))
   }
 
-  /// 删除自定义服务：名下还有账号时拒绝（先删账号）。
-  pub async fn remove_custom_site(&self, def_id: String) -> Result<ManagerSnapshot, String> {
+  /// 删除自定义服务。名下有账号时默认拒绝；delete_accounts 为真则先逐个
+  /// 走 remove_account 的完整清理（关视图、删隔离数据）再删服务定义。
+  pub async fn remove_custom_site(
+    &self,
+    app: &AppHandle,
+    def_id: String,
+    delete_accounts: bool,
+  ) -> Result<ManagerSnapshot, String> {
     let pid = ProviderId::custom(&def_id);
-    let mut locked = self.inner.lock().await;
-    if locked.store.accounts.iter().any(|a| a.provider_id == pid) {
-      return Err("这个服务下还有账号，先删除账号再删除服务".to_string());
+    let keys: Vec<AccountKey> = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.provider_id == pid)
+        .map(|a| AccountKey {
+          provider_id: a.provider_id.clone(),
+          uuid: a.uuid.clone(),
+        })
+        .collect()
+    };
+    if !keys.is_empty() && !delete_accounts {
+      return Err(format!(
+        "这个服务下还有 {} 个账号，先删除账号再删除服务，或在删除确认里选择连账号一起删除",
+        keys.len()
+      ));
     }
+    for key in &keys {
+      self
+        .remove_account(app, key.provider_id.as_str(), &key.uuid)
+        .await?;
+    }
+    let mut locked = self.inner.lock().await;
     locked.custom_sites.retain(|d| d.id != def_id);
     self.reregister_custom_sites(&locked);
     self.save_custom_sites_file(&locked);

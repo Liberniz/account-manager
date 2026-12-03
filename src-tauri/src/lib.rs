@@ -121,10 +121,12 @@ async fn add_custom_site(
 
 #[tauri::command]
 async fn remove_custom_site(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   def_id: String,
+  delete_accounts: bool,
 ) -> Result<ManagerSnapshot, String> {
-  mgr.remove_custom_site(def_id).await
+  mgr.remove_custom_site(&app, def_id, delete_accounts).await
 }
 
 #[tauri::command]

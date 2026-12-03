@@ -27,7 +27,7 @@ type ModalMode =
   | { kind: "proxy"; draft: string; warmLimit: string; followSystem: boolean; autoApprove: boolean }
   | { kind: "notify"; status: string; testNote: string }
   | { kind: "add-site"; nameDraft: string; urlDraft: string }
-  | { kind: "remove-site"; defId: string; name: string }
+  | { kind: "remove-site"; defId: string; name: string; accountCount: number }
   | { kind: "update" };
 
 const PROVIDER_LOGOS: Record<ProviderId, { src: string; fullBleed: boolean }> = {
@@ -720,10 +720,10 @@ function renderModal(provider: ProviderInfo): string {
       <div class="inline-modal" role="dialog" aria-modal="true">
         <div class="modal-card">
           <div class="modal-title">删除自定义服务</div>
-          <div class="modal-desc">删除「${escapeHtml(modal.name)}」服务定义。该服务名下还有账号时会被拒绝，请先删除账号。</div>
+          <div class="modal-desc">${modal.accountCount > 0 ? `「${escapeHtml(modal.name)}」名下有 ${modal.accountCount} 个账号。删除服务将同时删除这些账号及其隔离数据（登录状态、Cookie 等），不可恢复。` : `删除「${escapeHtml(modal.name)}」服务定义。`}</div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">取消</button>
-            <button id="modal-confirm-btn" class="btn danger" type="button">删除服务</button>
+            <button id="modal-confirm-btn" class="btn danger" type="button">${modal.accountCount > 0 ? "连账号一起删除" : "删除服务"}</button>
           </div>
         </div>
       </div>
@@ -1108,7 +1108,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
       .filter((p) => p.enabled)
       .map(
         (p) =>
-          `<button class="provider-chip ${p.id === provider.id ? "active" : ""}" data-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p.id, "chip-logo", p.shortName)}<span>${escapeHtml(p.shortName)}</span></button>`
+          `<button class="provider-chip ${p.id === provider.id ? "active" : ""}" data-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p.id, "chip-logo", p.shortName)}<span>${escapeHtml(p.shortName)}</span>${p.id.startsWith("custom:") ? `<span class="chip-x" data-remove-site="${escapeHtml(p.id.slice("custom:".length))}" data-site-name="${escapeHtml(p.name)}" title="删除此服务">✕</span>` : ""}</button>`
       )
       .join("")}<button id="add-site-btn" class="provider-chip add-chip" type="button" title="添加自定义服务">＋</button>${
       provider.id.startsWith("custom:")
@@ -1816,8 +1816,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#remove-site-btn")?.addEventListener("click", () => {
     const prov = currentProvider(state);
     if (prov && prov.id.startsWith("custom:")) {
-      void setModal({ kind: "remove-site", defId: prov.id.slice("custom:".length), name: prov.name });
+      const accountCount = (state.accounts ?? []).filter((a) => a.providerId === prov.id).length;
+      void setModal({ kind: "remove-site", defId: prov.id.slice("custom:".length), name: prov.name, accountCount });
     }
+  });
+  document.querySelectorAll<HTMLElement>("[data-remove-site]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const defId = el.dataset.removeSite ?? "";
+      if (!defId) return;
+      const accountCount = (state.accounts ?? []).filter((a) => a.providerId === `custom:${defId}`).length;
+      void setModal({ kind: "remove-site", defId, name: el.dataset.siteName ?? defId, accountCount });
+    });
   });
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);
 
@@ -2303,8 +2314,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       await callCommand("add_custom_site", { name, entryUrl: url });
     } else if (currentModal.kind === "remove-site") {
       const defId = currentModal.defId;
+      const deleteAccounts = currentModal.accountCount > 0;
       await setModal({ kind: "none" });
-      await callCommand("remove_custom_site", { defId });
+      await callCommand("remove_custom_site", { defId, deleteAccounts });
     } else if (currentModal.kind === "remove") {
       await setModal({ kind: "none" });
       await callCommand("remove_account", {
