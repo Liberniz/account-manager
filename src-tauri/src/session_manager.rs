@@ -3969,15 +3969,24 @@ impl SessionManager {
     });
     let json = serde_json::to_string_pretty(&payload)
       .map_err(|e| format!("序列化导出数据失败: {e}"))?;
+    // 写文件只是桌面端的便利（隔空投送发文件）：尽力而为，写不成
+    // 也不要把整单导出拖失败——JSON 内容本身才是正主，复制就能走。
+    // iOS 没有「下载目录」概念，旧实现在这一步必挂且连带复制路径
+    // 一起死，手机上等于没法导出。
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let dir = app
+    let path = app
       .path()
       .download_dir()
-      .map_err(|e| format!("找不到下载目录: {e}"))?;
-    let path = dir.join(format!("maam-accounts-export-{stamp}.json"));
-    std::fs::write(&path, &json).map_err(|e| format!("写入导出文件失败: {e}"))?;
+      .ok()
+      .and_then(|dir| {
+        let p = dir.join(format!("maam-accounts-export-{stamp}.json"));
+        std::fs::write(&p, &json)
+          .ok()
+          .map(|_| p.to_string_lossy().to_string())
+      })
+      .unwrap_or_default();
     Ok(AccountsExportResult {
-      path: path.to_string_lossy().to_string(),
+      path,
       json,
       account_count: accounts.len(),
       cookie_count,

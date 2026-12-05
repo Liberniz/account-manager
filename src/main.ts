@@ -1884,7 +1884,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     try {
       const res = await invoke<AccountsExportResult>("export_accounts_data");
       if (modal.kind !== "transfer") return;
-      let info = `已导出 ${res.accountCount} 个账号、${res.cookieCount} 条 Cookie\n文件：${res.path}`;
+      let info = `已导出 ${res.accountCount} 个账号、${res.cookieCount} 条 Cookie\n${res.path ? `文件：${res.path}` : "未保存文件（手机端无下载目录），点「复制导出内容」传输即可"}`;
       if (res.failed.length > 0) info += `\n读取失败：${res.failed.join("；")}`;
       modal = { ...modal, busy: false, exportInfo: info, exportJson: res.json };
     } catch (err) {
