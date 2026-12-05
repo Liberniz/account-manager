@@ -6692,6 +6692,10 @@ impl SessionManager {
       now_ms() % 100_000
     );
     let test_body: &str = &test_body;
+    #[cfg(target_os = "ios")]
+    const TEST_OK_MSG: &str = "测试通知已发出，请看屏幕顶部横幅，或下拉打开通知中心确认。";
+    #[cfg(not(target_os = "ios"))]
+    const TEST_OK_MSG: &str = "测试通知已发出，请看屏幕右上角或打开通知中心确认。";
     match Self::notification_auth_status(app).await.as_str() {
       "denied" => Err(
         "系统通知已被关闭，请先到 系统设置 → 通知 → 叠号 中开启，再回来测试。".to_string(),
@@ -6700,7 +6704,7 @@ impl SessionManager {
         let (granted, err) = Self::request_notification_authorization(app).await;
         if granted {
           Self::notify(app, TEST_TITLE, test_body, Some("maam-test".to_string()));
-          Ok("测试通知已发出，请看屏幕右上角或打开通知中心确认。".to_string())
+          Ok(TEST_OK_MSG.to_string())
         } else {
           let reason = err.unwrap_or_else(|| "无错误信息".to_string());
           // macOS：旧式通道作兜底；iOS 没有 NSUserNotificationCenter，
@@ -6723,7 +6727,7 @@ impl SessionManager {
       }
       _ => {
         Self::notify(app, TEST_TITLE, test_body, Some("maam-test".to_string()));
-        Ok("测试通知已发出，请看屏幕右上角或打开通知中心确认。".to_string())
+        Ok(TEST_OK_MSG.to_string())
       }
     }
   }
@@ -6756,7 +6760,7 @@ impl SessionManager {
             .map(|e| e.localizedDescription().to_string())
             .unwrap_or_default()
         };
-        eprintln!("[notify] 新式通道投递失败，后续改走旧通道: {desc}");
+        eprintln!("[notify] UN 通道投递失败: {desc}");
       }
     });
     center.addNotificationRequest_withCompletionHandler(&request, Some(&err_block));

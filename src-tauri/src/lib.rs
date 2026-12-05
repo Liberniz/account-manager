@@ -1,6 +1,8 @@
 mod platform;
 #[cfg(target_os = "ios")]
 mod ios_chrome;
+#[cfg(target_os = "ios")]
+mod ios_notify;
 mod providers;
 mod session_manager;
 mod storage;
@@ -364,6 +366,11 @@ pub fn run() {
       let app_data_dir = app.path().app_data_dir()?;
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+
+      // iOS：给通知中心挂 willPresent 委托，App 在前台时通知也弹横幅
+      // 带声音（iOS 的正解，见 ios_notify.rs）。
+      #[cfg(target_os = "ios")]
+      crate::ios_notify::install_delegate();
 
       // 菜单栏常驻图标：菜单含账号列表（点击直接切换），内容随状态快照刷新。
       #[cfg(desktop)]
