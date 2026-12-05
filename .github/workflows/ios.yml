@@ -31,8 +31,12 @@ jobs:
       - name: Init iOS project
         run: npm run tauri -- ios init --ci
       - name: Build unsigned IPA
-        run: npm run tauri -- ios build --no-sign --ci
+        id: iosbuild
+        run: |
+          set -o pipefail
+          npm run tauri -- ios build --no-sign --ci 2>&1 | tee "$RUNNER_TEMP/ios-build.log"
       - name: Collect IPA
+        if: success()
         run: |
           set -e
           ipa=$(find src-tauri/gen/apple -name '*.ipa' | head -n 1)
@@ -50,13 +54,42 @@ jobs:
             cp "$ipa" account-manager-ios-unsigned.ipa
           fi
           ls -la account-manager-ios-unsigned.ipa
+      - name: Extract build diagnostics
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/ios-build.log"
+          out=ios-build-diagnostics.txt
+          {
+            echo "=== lines with error: (with context) ==="
+            grep -n -i -C 4 "error:" "$log" | head -n 400 || true
+            echo
+            echo "=== The following build commands failed ==="
+            grep -n -A 20 "The following build commands failed" "$log" || true
+            echo
+            echo "=== last 150 lines ==="
+            tail -n 150 "$log" || true
+          } > "$out"
+          cat "$out"
       - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ios-build-diagnostics
+          path: ios-build-diagnostics.txt
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: success()
         with:
           name: ios-unsigned-ipa
           path: account-manager-ios-unsigned.ipa
           if-no-files-found: error
-      - name: Attach IPA to Release
-        if: github.ref_type == 'tag'
+      - name: Attach outputs to Release
+        if: always() && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --clobber || gh release create "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --title "${{ github.ref_name }}" --notes "iOS unsigned IPA + desktop builds"
+        run: |
+          if [ -f account-manager-ios-unsigned.ipa ]; then
+            gh release upload "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --clobber || gh release create "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --title "${{ github.ref_name }}" --notes "iOS unsigned IPA + desktop builds"
+          fi
+          if [ -f ios-build-diagnostics.txt ]; then
+            gh release upload "${{ github.ref_name }}" ios-build-diagnostics.txt --clobber || gh release create "${{ github.ref_name }}" ios-build-diagnostics.txt --title "${{ github.ref_name }}" --notes "iOS build diagnostics" || true
+          fi
