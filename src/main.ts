@@ -2127,6 +2127,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (accountSearchQuery.trim() !== "") return;
     row.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      // 触摸不走拖拽排序：否则手指滑动会被当成拖拽（preventDefault），
+      // 账号列表在手机上根本滚不动。排序是桌面鼠标功能。
+      if (e.pointerType !== "mouse") return;
       if (modal.kind !== "none" || state.conflicts.length > 0) return;
       if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
       const startUuid = row.dataset.switchUuid;
@@ -2263,6 +2266,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const uuid = row.dataset.switchUuid;
       if (!uuid) return;
       if (
+        state.platform !== "ios" &&
         state.activeAccount?.providerId === provider.id &&
         state.activeAccount?.uuid === uuid
       ) {

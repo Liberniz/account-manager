@@ -1912,6 +1912,7 @@ body.is-mobile .chat-search-panel {
 }
 body.is-mobile .account-row {
   min-height: 58px;
+  touch-action: pan-y;
 }
 body.is-mobile .column-header {
   padding-top: env(safe-area-inset-top);

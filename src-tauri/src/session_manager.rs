@@ -4527,14 +4527,54 @@ impl SessionManager {
       import_cookie_script(&account.import_cookie, &spec.allowed_hosts, &primary)
     };
     let back_script = r#"(() => {
+  const POS_KEY = '__maam_back_pos';
   const add = () => {
     try {
       if (document.getElementById('__maam_back')) return;
       const b = document.createElement('button');
       b.id = '__maam_back';
       b.textContent = '‹ 账号列表';
-      b.setAttribute('style', 'position:fixed;left:10px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:2147483647;padding:9px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(28,28,30,.85);color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);');
-      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); location.href = 'maam-back://close'; });
+      let pos = 'left:10px;bottom:calc(16px + env(safe-area-inset-bottom));';
+      try {
+        const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+        if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
+          const x = Math.max(0, Math.min(saved.x, window.innerWidth - 110));
+          const y = Math.max(0, Math.min(saved.y, window.innerHeight - 44));
+          pos = 'left:' + x + 'px;top:' + y + 'px;';
+        }
+      } catch (_) {}
+      b.setAttribute('style', 'position:fixed;' + pos + 'z-index:2147483647;padding:9px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(28,28,30,.85);color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);touch-action:none;-webkit-user-select:none;user-select:none;');
+      let sx = 0, sy = 0, ox = 0, oy = 0, pid = null, dragging = false, moved = false;
+      b.addEventListener('pointerdown', (e) => {
+        pid = e.pointerId;
+        const r = b.getBoundingClientRect();
+        sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+        dragging = true; moved = false;
+        try { b.setPointerCapture(pid); } catch (_) {}
+      });
+      b.addEventListener('pointermove', (e) => {
+        if (!dragging || e.pointerId !== pid) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (!moved && Math.hypot(dx, dy) < 6) return;
+        moved = true;
+        const nx = Math.max(0, Math.min(ox + dx, window.innerWidth - b.offsetWidth));
+        const ny = Math.max(0, Math.min(oy + dy, window.innerHeight - b.offsetHeight));
+        b.style.left = nx + 'px';
+        b.style.top = ny + 'px';
+        b.style.bottom = 'auto';
+        e.preventDefault();
+      });
+      b.addEventListener('pointerup', (e) => {
+        if (!dragging || e.pointerId !== pid) return;
+        dragging = false;
+        if (moved) {
+          const r = b.getBoundingClientRect();
+          try { localStorage.setItem(POS_KEY, JSON.stringify({ x: r.left, y: r.top })); } catch (_) {}
+        } else {
+          location.href = 'maam-back://close';
+        }
+      });
+      b.addEventListener('pointercancel', () => { dragging = false; });
       document.documentElement.appendChild(b);
     } catch (_) {}
   };
@@ -4547,6 +4587,7 @@ impl SessionManager {
 
     let app_for_nav = app.clone();
     let label_for_nav = label.clone();
+    let mgr_for_nav = Arc::clone(self);
     let window = tauri::webview::WebviewWindowBuilder::new(
       app,
       &label,
@@ -4559,9 +4600,26 @@ impl SessionManager {
       if url.scheme() == "maam-back" {
         let app2 = app_for_nav.clone();
         let label2 = label_for_nav.clone();
+        let mgr2 = mgr_for_nav.clone();
         tauri::async_runtime::spawn(async move {
           if let Some(win) = app2.get_webview_window(&label2) {
             let _ = win.close();
+          }
+          // 窗口关了要把活动槽清掉：否则列表仍把该账号标为「当前」，
+          // 再点它会被前端当成已打开而拦下（同账号点第二次没反应）。
+          let cleared = {
+            let mut locked = mgr2.inner.lock().await;
+            match &locked.active_slot {
+              Some(slot) if format!("account-{}", slot.view_instance_id) == label2 => {
+                locked.active_slot = None;
+                true
+              }
+              _ => false,
+            }
+          };
+          if cleared {
+            let snap = mgr2.get_snapshot().await;
+            mgr2.emit_snapshot(&app2, &snap);
           }
         });
         false
