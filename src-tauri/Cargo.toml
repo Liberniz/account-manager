@@ -1,6 +1,6 @@
 [package]
 name = "multi-agent-account-manager"
-version = "0.11.1"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.85"
 
@@ -25,6 +25,13 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 sha2 = "0.10"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSUUID", "NSString", "NSError", "NSUserNotification", "NSArray", "NSDictionary", "NSObject", "NSHTTPCookie", "NSDate", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSUUID", "NSString", "NSError", "NSArray", "NSDictionary", "NSObject", "NSHTTPCookie", "NSDate", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "block2"] }
+
+# objc2-user-notifications（UserNotifications 框架）iOS 与 macOS 都有，
+# iOS 的 notify() 走新式 UN 通道，必须留在通用依赖里；只有 AppKit 时代
+# 的 NSUserNotification 才限定 macOS。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSUserNotification"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["objc2-app-kit"] }

@@ -6627,11 +6627,22 @@ impl SessionManager {
           Ok("测试通知已发出，请看屏幕右上角或打开通知中心确认。".to_string())
         } else {
           let reason = err.unwrap_or_else(|| "无错误信息".to_string());
-          let (t, b) = (TEST_TITLE.to_string(), test_body.to_string());
-          let _ = app.run_on_main_thread(move || Self::post_notification_legacy(&t, &b));
-          Ok(format!(
-            "新式授权被系统无弹窗拒绝：{reason}。已改用旧式通道投递一条测试通知，请看通知中心是否出现；若系统设置 → 通知 里现在能搜到「叠号」，说明旧通道登记成功。"
-          ))
+          // macOS：旧式通道作兜底；iOS 没有 NSUserNotificationCenter，
+          // 只报授权失败原因，不走兜底。
+          #[cfg(target_os = "macos")]
+          {
+            let (t, b) = (TEST_TITLE.to_string(), test_body.to_string());
+            let _ = app.run_on_main_thread(move || Self::post_notification_legacy(&t, &b));
+            Ok(format!(
+              "新式授权被系统无弹窗拒绝：{reason}。已改用旧式通道投递一条测试通知，请看通知中心是否出现；若系统设置 → 通知 里现在能搜到「叠号」，说明旧通道登记成功。"
+            ))
+          }
+          #[cfg(not(target_os = "macos"))]
+          {
+            Ok(format!(
+              "新式授权被系统拒绝：{reason}。请到系统设置里为叠号开启通知权限后重试。"
+            ))
+          }
         }
       }
       _ => {
@@ -6675,9 +6686,12 @@ impl SessionManager {
     center.addNotificationRequest_withCompletionHandler(&request, Some(&err_block));
   }
 
-  /// 旧式通知通道（NSUserNotificationCenter）：新式 UNUserNotificationCenter
-  /// 对未在通知中心登记过的应用会无弹窗直接拒绝授权（实测本应用即如此），
-  /// 旧通道的登记与投递路径不同，作为兜底。须在主线程调用。
+  /// 旧式通知通道（NSUserNotificationCenter）：macOS 专属 API，
+  /// iOS 上不存在——本函数及调用点只在 macOS 编译。
+  /// 新式 UNUserNotificationCenter 对未在通知中心登记过的应用会无弹窗
+  /// 直接拒绝授权（实测本应用即如此），旧通道的登记与投递路径不同，
+  /// 作为兜底。须在主线程调用。
+  #[cfg(target_os = "macos")]
   #[allow(deprecated)]
   fn post_notification_legacy(title: &str, body: &str) {
     use objc2_foundation::{
@@ -6701,20 +6715,29 @@ impl SessionManager {
     center.deliverNotification(&notification);
   }
 
-  /// 发送 macOS 系统通知（状态跃迁时调用，调用方负责去重）。
-  /// v0.10.1 起旧式通道（NSUserNotificationCenter）优先：新式通道在本应用
-  /// （ad-hoc 签名、无 willPresent 委托）上投递虽不报错，却会被系统静默
-  /// 收纳进通知中心——应用在前台时不弹横幅、不响声音（v0.10.0 实测）；
-  /// 旧通道在前台同样弹横幅带默认提示音（v0.6.4 实测），且自带同标题
-  /// 去堆叠。新式通道只保留给「通知」面板查授权状态与测试分支。
+  /// 发送系统通知（状态跃迁时调用，调用方负责去重）。
+  /// macOS：v0.10.1 起旧式通道（NSUserNotificationCenter）优先——新式
+  /// 通道在本应用（ad-hoc 签名、无 willPresent 委托）上投递虽不报错，
+  /// 却会被系统静默收纳进通知中心——应用在前台时不弹横幅、不响声音
+  /// （v0.10.0 实测）；旧通道在前台同样弹横幅带默认提示音（v0.6.4
+  /// 实测），且自带同标题去堆叠。新式通道只保留给「通知」面板查授权
+  /// 状态与测试分支。
+  /// iOS：没有 NSUserNotificationCenter，走新式 UNUserNotificationCenter
+  /// 路径（post_notification）。
   fn notify(app: &AppHandle, title: &str, body: &str, thread: Option<String>) {
-    let _ = thread;
     let app = app.clone();
     let title = title.to_string();
     let body = body.to_string();
+    #[cfg(target_os = "macos")]
+    let _ = thread;
     tauri::async_runtime::spawn(async move {
+      #[cfg(target_os = "macos")]
       let _ = app.run_on_main_thread(move || {
         Self::post_notification_legacy(&title, &body);
+      });
+      #[cfg(not(target_os = "macos"))]
+      let _ = app.run_on_main_thread(move || {
+        Self::post_notification(&title, &body, thread.as_deref());
       });
     });
   }
