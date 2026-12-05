@@ -4641,7 +4641,15 @@ impl SessionManager {
               .await;
             // 额度走页面内异步抓取（调站点自己的订阅接口），首探针
             // 往往还没回来：没抓到就继续等下一轮，别急着收工。
-            if !probe.quota_text.is_empty() || probe.quota_detail.is_some() {
+            // 注意占位文案「正在同步额度…」不算抓到：探针在没数据时
+            // 回的就是这句，非空判断会让轮询在第一轮（约 2.5 秒、
+            // 页面运行时多半还没就绪）就误以为完成而退出，抓取器
+            // 只被触发一次且大概率扑空——iOS 额度一直同步不出来的
+            // 根源（桌面靠周期性探针反复触发才没暴露）。
+            let quota_ready = (!probe.quota_text.is_empty()
+              && probe.quota_text != "正在同步额度…")
+              || probe.quota_detail.is_some();
+            if quota_ready {
               break;
             }
           } else if probe.logged_out {
