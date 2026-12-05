@@ -795,12 +795,13 @@ function renderModal(provider: ProviderInfo): string {
       <div class="inline-modal" role="dialog" aria-modal="true">
         <div class="modal-card">
           <div class="modal-title">系统通知</div>
-          <div class="modal-desc">后台账号等待审批、会话完成、登录过期时，叠号会通过 macOS 通知中心提醒你；你正在看的那个账号不会打扰。通知按账号分组，点开通知会回到叠号。</div>
+          <div class="modal-desc">后台账号等待审批、会话完成、登录过期时，叠号会通过系统通知提醒你；你正在看的那个账号不会打扰。通知按账号分组，点开通知会回到叠号。</div>
           <div class="modal-desc" style="margin-top:10px;">当前状态：<strong>${escapeHtml(statusText)}</strong></div>
           ${modal.testNote ? `<div class="modal-desc" style="margin-top:10px;">${escapeHtml(modal.testNote)}</div>` : ""}
           <div class="modal-footer">
             <button id="notify-open-settings-btn" class="btn" type="button">打开系统通知设置</button>
             <button id="notify-test-btn" class="btn" type="button">发送测试通知</button>
+            <button id="notify-test-delayed-btn" class="btn" type="button">延迟 5 秒测试</button>
             <button id="modal-cancel-btn" class="btn primary" type="button">关闭</button>
           </div>
         </div>
@@ -1943,6 +1944,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     try {
       const msg = await invoke<string>("send_test_notification");
       note = msg || "测试通知已发出，请看屏幕右上角或打开通知中心确认。";
+    } catch (err) {
+      note = String(err);
+    }
+    let status = modal.status;
+    try {
+      status = await invoke<string>("get_notification_status");
+    } catch {
+      /* 保持原状态展示 */
+    }
+    modal = { kind: "notify", status, testNote: note };
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector("#notify-test-delayed-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "notify") return;
+    let note: string;
+    try {
+      note = await invoke<string>("send_test_notification_delayed");
     } catch (err) {
       note = String(err);
     }

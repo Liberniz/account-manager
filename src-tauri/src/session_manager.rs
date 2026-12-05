@@ -6732,9 +6732,67 @@ impl SessionManager {
     }
   }
 
+  /// 延迟 5 秒的测试通知：用系统定时 trigger 投递，点完可以锁屏 /
+  /// 切到别的 App / 回到桌面，5 秒后照样送到——专门验证后台与
+  /// 锁屏场景的通知机制（立即版只能测前台）。授权处理与立即版一致。
+  pub async fn send_test_notification_delayed(app: &AppHandle) -> Result<String, String> {
+    const TEST_TITLE: &str = "叠号 · 延迟测试通知";
+    let test_body = format!(
+      "这条是延迟 5 秒发出的测试通知，能看到说明后台 / 锁屏投递也正常。（#{:05}）",
+      now_ms() % 100_000
+    );
+    match Self::notification_auth_status(app).await.as_str() {
+      "denied" => Err(
+        "系统通知已被关闭，请先到 系统设置 → 通知 → 叠号 中开启，再回来测试。".to_string(),
+      ),
+      "not_determined" => {
+        let (granted, err) = Self::request_notification_authorization(app).await;
+        if !granted {
+          let reason = err.unwrap_or_else(|| "无错误信息".to_string());
+          return Ok(format!(
+            "通知授权被系统拒绝：{reason}。请到系统设置里为叠号开启通知权限后重试。"
+          ));
+        }
+        Self::schedule_delayed_test(app, TEST_TITLE, &test_body);
+        Ok("已安排：5 秒后发出。现在可以锁屏或切到别的 App，它照样会到。".to_string())
+      }
+      _ => {
+        Self::schedule_delayed_test(app, TEST_TITLE, &test_body);
+        Ok("已安排：5 秒后发出。现在可以锁屏或切到别的 App，它照样会到。".to_string())
+      }
+    }
+  }
+
+  fn schedule_delayed_test(app: &AppHandle, title: &str, body: &str) {
+    use objc2_user_notifications::UNTimeIntervalNotificationTrigger;
+    let app = app.clone();
+    let title = title.to_string();
+    let body = body.to_string();
+    let _ = app.run_on_main_thread(move || {
+      let trigger = UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(5.0, false);
+      Self::post_notification_with_trigger(
+        &title,
+        &body,
+        Some("maam-test"),
+        Some(&trigger),
+      );
+    });
+  }
+
   /// 真正向通知中心投递一条通知（须在主线程调用）。带完成回执：
   /// 失败写 stderr，不再像旧实现那样传 None 把错误吞掉。
+  /// trigger 为 None 时立即投递；带 UNTimeIntervalNotificationTrigger
+  /// 时由系统定时投递（App 被挂起也照常送达）。
   fn post_notification(title: &str, body: &str, thread: Option<&str>) {
+    Self::post_notification_with_trigger(title, body, thread, None);
+  }
+
+  fn post_notification_with_trigger(
+    title: &str,
+    body: &str,
+    thread: Option<&str>,
+    trigger: Option<&objc2_user_notifications::UNNotificationTrigger>,
+  ) {
     use objc2_foundation::NSString;
     use objc2_user_notifications::{
       UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound,
@@ -6749,8 +6807,11 @@ impl SessionManager {
       content.setThreadIdentifier(&NSString::from_str(thread));
     }
     let identifier = NSString::from_str(&format!("maam-{}", now_ms()));
-    let request =
-      UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier, &content, None);
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+      &identifier,
+      &content,
+      trigger,
+    );
     let err_block = block2::RcBlock::new(move |err: *mut objc2_foundation::NSError| {
       if !err.is_null() {
         UN_DELIVERY_BROKEN.store(true, Ordering::Relaxed);

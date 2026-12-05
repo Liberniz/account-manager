@@ -33,6 +33,7 @@ const APP_COMMANDS: &[&str] = &[
   "open_external_url",
   "get_recent_chats", "search_global_chats", "open_global_chat", "get_notification_status",
   "send_test_notification",
+  "send_test_notification_delayed",
   "open_notification_settings",
 ];
 

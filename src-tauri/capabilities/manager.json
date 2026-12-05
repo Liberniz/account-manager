@@ -46,6 +46,7 @@
     "allow-open-external-url",
     "allow-get-notification-status",
     "allow-send-test-notification",
+    "allow-send-test-notification-delayed",
     "allow-open-notification-settings",
     "allow-search-global-chats",
     "allow-open-global-chat",

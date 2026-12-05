@@ -354,6 +354,11 @@ async fn send_test_notification(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn send_test_notification_delayed(app: AppHandle) -> Result<String, String> {
+  SessionManager::send_test_notification_delayed(&app).await
+}
+
+#[tauri::command]
 async fn open_notification_settings() -> Result<(), String> {
   open::that("x-apple.systempreferences:com.apple.preference.notifications")
     .map_err(|e| format!("打开系统设置失败: {e}"))
@@ -565,6 +570,7 @@ pub fn run() {
       open_global_chat,
       get_notification_status,
       send_test_notification,
+      send_test_notification_delayed,
       open_notification_settings,
     ])
     .run(tauri::generate_context!())
