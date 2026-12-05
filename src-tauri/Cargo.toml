@@ -1,6 +1,6 @@
 [package]
 name = "multi-agent-account-manager"
-version = "0.11.3"
+version = "0.11.4"
 edition = "2021"
 rust-version = "1.85"
 
@@ -35,3 +35,10 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWe
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSUserNotification"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["objc2-app-kit"] }
+
+# 本地补丁：wry 0.57.2 的 platform_webview_version 在 iOS 上用
+# +[NSBundle bundleWithIdentifier:@"com.apple.WebKit"] 查版本，会触发
+# CoreFoundation 的 CFRelease(NULL) trap 导致开机闪退（见 vendor 内注释）。
+# 上游最新版（0.58.2）仍是同一实现，故 vendor 一份打补丁。
+[patch.crates-io]
+wry = { path = "../vendor/wry" }

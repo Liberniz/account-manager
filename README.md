@@ -101,6 +101,7 @@ npm run tauri -- build
 
 ## 版本历史
 
+- **v0.11.4**：修复 iOS 版打开即闪退——wry 查 WebKit 版本时用的系统接口在新版 iOS 上会让 CoreFoundation 对空指针做释放、进程启动即崩溃（真机 .ips 实证）；vendor 一份 wry 打本地补丁，iOS 上改用系统版本号。上游最新版仍是同一实现，故不走升级。
 - **v0.11.3**：只纠正版本号——v0.11.2 打 tag 时 Cargo.toml/Cargo.lock 误留 0.11.0，本版统一为 0.11.3；代码与 v0.11.2 完全相同。
 - **v0.11.2**：修 iOS 构建链接失败——macOS 专属的旧通知通道（NSUserNotificationCenter）与 AppKit 依赖改只在 macOS 编译/链接，iOS 通知改走新式 UNUserNotificationCenter；桌面功能无变化。
 - **v0.11.1**：iOS 构建流水线改进——构建失败时把诊断日志（error 行与失败命令汇总）作为附件公开到 Release，便于定位问题；桌面功能与 v0.11.0 相同。
