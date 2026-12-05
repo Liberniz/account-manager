@@ -490,13 +490,15 @@ pub fn run() {
       // 移动端：主窗口自身即管理界面（无子视图 / 托盘概念）。
       #[cfg(mobile)]
       {
-        tauri::webview::WebviewWindowBuilder::new(
+        let main_window = tauri::webview::WebviewWindowBuilder::new(
           app,
           "main",
           tauri::WebviewUrl::App("index.html".into()),
         )
         .title(APP_TITLE)
         .build()?;
+        #[cfg(target_os = "ios")]
+        platform::constrain_webview_to_safe_area(&main_window);
       }
 
       let app_for_boot = app.handle().clone();

@@ -101,6 +101,7 @@ npm run tauri -- build
 
 ## 版本历史
 
+- **v0.11.5**：iOS 适配安全区——WKWebView 原本铺满全屏，网页会画到状态栏/刘海和 Home 指示条下面；改在原生层用 Auto Layout 把主窗口与账号窗口的 webview 四边钉到 safeAreaLayoutGuide，网页视口即安全区，注入的「‹ 账号列表」按钮也随之回到安全区内。
 - **v0.11.4**：修复 iOS 版打开即闪退——wry 查 WebKit 版本时用的系统接口在新版 iOS 上会让 CoreFoundation 对空指针做释放、进程启动即崩溃（真机 .ips 实证）；vendor 一份 wry 打本地补丁，iOS 上改用系统版本号。上游最新版仍是同一实现，故不走升级。
 - **v0.11.3**：只纠正版本号——v0.11.2 打 tag 时 Cargo.toml/Cargo.lock 误留 0.11.0，本版统一为 0.11.3；代码与 v0.11.2 完全相同。
 - **v0.11.2**：修 iOS 构建链接失败——macOS 专属的旧通知通道（NSUserNotificationCenter）与 AppKit 依赖改只在 macOS 编译/链接，iOS 通知改走新式 UNUserNotificationCenter；桌面功能无变化。

@@ -381,3 +381,49 @@ pub async fn seed_store_cookies(
     .map_err(|_| "种入 Cookie 超时".to_string())?
     .map_err(|_| "种入 Cookie 中断".to_string())?
 }
+
+/// iOS：把 WebView 约束到安全区内（避开状态栏 / 刘海 / Home 指示条）。
+///
+/// Tauri/wry 在 iOS 上把 WKWebView 铺满整个窗口，网页会画到状态栏和
+/// Home 指示条下面，第三方页面自己改不了。这里用 Auto Layout 把
+/// webview 四边钉到父视图的 safeAreaLayoutGuide，网页视口即安全区，
+/// 布局与浏览器一致。用纯 objc2 运行时消息实现，不引入 objc2-ui-kit。
+#[cfg(target_os = "ios")]
+pub fn constrain_webview_to_safe_area(window: &tauri::WebviewWindow) {
+  use objc2::msg_send;
+  use objc2::runtime::AnyObject;
+  let _ = window.with_webview(|platform_webview| {
+    unsafe {
+      let wk = platform_webview.inner() as *mut AnyObject;
+      if wk.is_null() {
+        return;
+      }
+      let superview: *mut AnyObject = msg_send![wk, superview];
+      if superview.is_null() {
+        return;
+      }
+      let guide: *mut AnyObject = msg_send![superview, safeAreaLayoutGuide];
+      if guide.is_null() {
+        return;
+      }
+      let _: () = msg_send![wk, setTranslatesAutoresizingMaskIntoConstraints: false];
+      // 四边依次钉住：top / bottom / leading / trailing。
+      let wv_anchor: *mut AnyObject = msg_send![wk, topAnchor];
+      let g_anchor: *mut AnyObject = msg_send![guide, topAnchor];
+      let c: *mut AnyObject = msg_send![wv_anchor, constraintEqualToAnchor: g_anchor];
+      let _: () = msg_send![c, setActive: true];
+      let wv_anchor: *mut AnyObject = msg_send![wk, bottomAnchor];
+      let g_anchor: *mut AnyObject = msg_send![guide, bottomAnchor];
+      let c: *mut AnyObject = msg_send![wv_anchor, constraintEqualToAnchor: g_anchor];
+      let _: () = msg_send![c, setActive: true];
+      let wv_anchor: *mut AnyObject = msg_send![wk, leadingAnchor];
+      let g_anchor: *mut AnyObject = msg_send![guide, leadingAnchor];
+      let c: *mut AnyObject = msg_send![wv_anchor, constraintEqualToAnchor: g_anchor];
+      let _: () = msg_send![c, setActive: true];
+      let wv_anchor: *mut AnyObject = msg_send![wk, trailingAnchor];
+      let g_anchor: *mut AnyObject = msg_send![guide, trailingAnchor];
+      let c: *mut AnyObject = msg_send![wv_anchor, constraintEqualToAnchor: g_anchor];
+      let _: () = msg_send![c, setActive: true];
+    }
+  });
+}

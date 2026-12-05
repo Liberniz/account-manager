@@ -4571,6 +4571,8 @@ impl SessionManager {
     })
     .build()
     .map_err(|e| format!("打开账号窗口失败: {e}"))?;
+    #[cfg(target_os = "ios")]
+    crate::platform::constrain_webview_to_safe_area(&window);
     let _ = window.set_focus();
 
     {
