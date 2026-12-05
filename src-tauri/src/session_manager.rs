@@ -281,7 +281,8 @@ enum GladosFetch {
   Failed(String),
 }
 
-#[cfg(desktop)]
+// 桌面与移动端共用：身份输入捕获 + 额度抓取器（__maamRefreshBackendQuota）都在这段里，
+// 移动端早期漏注入它，导致手机上额度永远抓不到（v0.11.7 修）。
 const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
   try {
     if (location.protocol !== 'https:') return;
@@ -4581,7 +4582,8 @@ impl SessionManager {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add); else add();
   setInterval(add, 2000);
 })();"#;
-    let init_script = format!("{gd_script}
+    let init_script = format!("{LOGIN_CAPTURE_INIT_JS}
+{gd_script}
 {import_script}
 {back_script}");
 
@@ -4656,7 +4658,7 @@ impl SessionManager {
       let label2 = label.clone();
       let key2 = key.clone();
       tauri::async_runtime::spawn(async move {
-        for delay in [2500u64, 4000, 6000] {
+        for delay in [2500u64, 4000, 6000, 9000, 12000] {
           tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
           let Some(wv) = app2.get_webview(&label2) else {
             break;
@@ -4690,10 +4692,14 @@ impl SessionManager {
                   Some(probe.quota_text.clone())
                 },
                 probe.quota_pct,
-                probe.quota_detail,
+                probe.quota_detail.clone(),
               )
               .await;
-            break;
+            // 额度走页面内异步抓取（调站点自己的订阅接口），首探针
+            // 往往还没回来：没抓到就继续等下一轮，别急着收工。
+            if !probe.quota_text.is_empty() || probe.quota_detail.is_some() {
+              break;
+            }
           } else if probe.logged_out {
             mgr.apply_logged_out_state(&app2, key2.clone(), vid).await;
             break;
