@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "multi-agent-account-manager"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "block2",
  "chrono",

@@ -1472,6 +1472,8 @@ struct InnerState {
   page_errors: HashSet<AccountKey>,
   done_notes: Vec<(String, u64)>,
   chat_index: HashMap<AccountKey, ChatIndexEntry>,
+  /// iOS 原生返回按钮的按账号位置（uuid -> 窗口坐标 x/y），存 mobile-chrome.json。
+  back_btn_positions: HashMap<String, (f64, f64)>,
   #[cfg(desktop)]
   transient_probes: HashSet<(AccountKey, u64)>,
   #[cfg(desktop)]
@@ -1518,6 +1520,7 @@ impl SessionManager {
       .unwrap_or(ProviderId::muse());
 
     let chat_index = Self::load_chat_index_file(&app_data_dir);
+    let back_btn_positions = Self::load_back_btn_positions_file(&app_data_dir);
     let groups = Self::load_groups_file(&app_data_dir);
 
     Self {
@@ -1549,6 +1552,7 @@ impl SessionManager {
         page_errors: HashSet::new(),
         done_notes: Vec::new(),
         chat_index,
+        back_btn_positions,
         #[cfg(desktop)]
         transient_probes: HashSet::new(),
         #[cfg(desktop)]
@@ -4502,14 +4506,18 @@ impl SessionManager {
     let parsed_uuid =
       Uuid::parse_str(&account.uuid).map_err(|_| "无效的账号 UUID".to_string())?;
 
-    // 移动端同时只开一个账号窗口：已有窗口先关。
+    // 移动端同时只开一个账号窗口：已有窗口先关（走统一出口，
+    // 顺带摘掉它的原生装饰层并清活动槽，随后会被新槽覆盖）。
     {
-      let locked = self.inner.lock().await;
-      if let Some(slot) = &locked.active_slot {
-        let old_label = format!("account-{}", slot.view_instance_id);
-        if let Some(win) = app.get_webview_window(&old_label) {
-          let _ = win.close();
-        }
+      let old_label = {
+        let locked = self.inner.lock().await;
+        locked
+          .active_slot
+          .as_ref()
+          .map(|slot| format!("account-{}", slot.view_instance_id))
+      };
+      if let Some(old_label) = old_label {
+        self.close_mobile_account_window(app, &old_label).await;
       }
     }
 
@@ -4527,69 +4535,11 @@ impl SessionManager {
       let primary = spec.allowed_hosts.first().cloned().unwrap_or_default();
       import_cookie_script(&account.import_cookie, &spec.allowed_hosts, &primary)
     };
-    let back_script = r#"(() => {
-  const POS_KEY = '__maam_back_pos';
-  const add = () => {
-    try {
-      if (document.getElementById('__maam_back')) return;
-      const b = document.createElement('button');
-      b.id = '__maam_back';
-      b.textContent = '‹ 账号列表';
-      let pos = 'left:10px;bottom:calc(16px + env(safe-area-inset-bottom));';
-      try {
-        const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
-        if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
-          const x = Math.max(0, Math.min(saved.x, window.innerWidth - 110));
-          const y = Math.max(0, Math.min(saved.y, window.innerHeight - 44));
-          pos = 'left:' + x + 'px;top:' + y + 'px;';
-        }
-      } catch (_) {}
-      b.setAttribute('style', 'position:fixed;' + pos + 'z-index:2147483647;padding:9px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(28,28,30,.85);color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);touch-action:none;-webkit-user-select:none;user-select:none;');
-      let sx = 0, sy = 0, ox = 0, oy = 0, pid = null, dragging = false, moved = false;
-      b.addEventListener('pointerdown', (e) => {
-        pid = e.pointerId;
-        const r = b.getBoundingClientRect();
-        sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
-        dragging = true; moved = false;
-        try { b.setPointerCapture(pid); } catch (_) {}
-      });
-      b.addEventListener('pointermove', (e) => {
-        if (!dragging || e.pointerId !== pid) return;
-        const dx = e.clientX - sx, dy = e.clientY - sy;
-        if (!moved && Math.hypot(dx, dy) < 6) return;
-        moved = true;
-        const nx = Math.max(0, Math.min(ox + dx, window.innerWidth - b.offsetWidth));
-        const ny = Math.max(0, Math.min(oy + dy, window.innerHeight - b.offsetHeight));
-        b.style.left = nx + 'px';
-        b.style.top = ny + 'px';
-        b.style.bottom = 'auto';
-        e.preventDefault();
-      });
-      b.addEventListener('pointerup', (e) => {
-        if (!dragging || e.pointerId !== pid) return;
-        dragging = false;
-        if (moved) {
-          const r = b.getBoundingClientRect();
-          try { localStorage.setItem(POS_KEY, JSON.stringify({ x: r.left, y: r.top })); } catch (_) {}
-        } else {
-          location.href = 'maam-back://close';
-        }
-      });
-      b.addEventListener('pointercancel', () => { dragging = false; });
-      document.documentElement.appendChild(b);
-    } catch (_) {}
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add); else add();
-  setInterval(add, 2000);
-})();"#;
     let init_script = format!("{LOGIN_CAPTURE_INIT_JS}
 {gd_script}
-{import_script}
-{back_script}");
+{import_script}");
 
-    let app_for_nav = app.clone();
-    let label_for_nav = label.clone();
-    let mgr_for_nav = Arc::clone(self);
+    let label_for_load = label.clone();
     let window = tauri::webview::WebviewWindowBuilder::new(
       app,
       &label,
@@ -4598,41 +4548,29 @@ impl SessionManager {
     .title(spec.info.name.clone())
     .data_store_identifier(*parsed_uuid.as_bytes())
     .initialization_script(init_script)
-    .on_navigation(move |url| {
-      if url.scheme() == "maam-back" {
-        let app2 = app_for_nav.clone();
-        let label2 = label_for_nav.clone();
-        let mgr2 = mgr_for_nav.clone();
-        tauri::async_runtime::spawn(async move {
-          if let Some(win) = app2.get_webview_window(&label2) {
-            let _ = win.close();
-          }
-          // 窗口关了要把活动槽清掉：否则列表仍把该账号标为「当前」，
-          // 再点它会被前端当成已打开而拦下（同账号点第二次没反应）。
-          let cleared = {
-            let mut locked = mgr2.inner.lock().await;
-            match &locked.active_slot {
-              Some(slot) if format!("account-{}", slot.view_instance_id) == label2 => {
-                locked.active_slot = None;
-                true
-              }
-              _ => false,
-            }
-          };
-          if cleared {
-            let snap = mgr2.get_snapshot().await;
-            mgr2.emit_snapshot(&app2, &snap);
-          }
-        });
-        false
-      } else {
-        true
-      }
+    .on_page_load(move |webview, payload| {
+      #[cfg(target_os = "ios")]
+      crate::ios_chrome::page_load_event(
+        &webview,
+        payload.event() == tauri::webview::PageLoadEvent::Finished,
+      );
+      #[cfg(not(target_os = "ios"))]
+      let _ = (&webview, &label_for_load);
     })
     .build()
     .map_err(|e| format!("打开账号窗口失败: {e}"))?;
     #[cfg(target_os = "ios")]
     crate::platform::constrain_webview_to_safe_area(&window);
+    // 原生装饰层：返回按钮 + 加载浮层 + 进度条，窗口一建好就在，
+    // 不等网页加载（返回按钮已从注入脚本改原生，见 ios_chrome.rs）。
+    #[cfg(target_os = "ios")]
+    {
+      let saved_pos = {
+        let locked = self.inner.lock().await;
+        locked.back_btn_positions.get(&account.uuid).copied()
+      };
+      crate::ios_chrome::install(&window, self, app, &account.uuid, &account.alias, saved_pos);
+    }
     let _ = window.set_focus();
 
     {
@@ -4667,6 +4605,12 @@ impl SessionManager {
             continue;
           };
           mgr.apply_page_error(&app2, &key2, probe.page_error).await;
+          #[cfg(target_os = "ios")]
+          if probe.page_error {
+            if let Some(win) = app2.get_webview_window(&label2) {
+              crate::ios_chrome::show_error(&win);
+            }
+          }
           if probe.is_auth {
             let identity = if !probe.email.is_empty() {
               Some(probe.email.clone())
@@ -4715,20 +4659,16 @@ impl SessionManager {
   pub async fn mobile_close_account_view(&self, app: &AppHandle, key: &AccountKey) {
     use tauri::Manager as _;
     let label = {
-      let mut locked = self.inner.lock().await;
+      let locked = self.inner.lock().await;
       match &locked.active_slot {
         Some(slot) if &slot.account_key == key => {
-          let label = format!("account-{}", slot.view_instance_id);
-          locked.active_slot = None;
-          Some(label)
+          Some(format!("account-{}", slot.view_instance_id))
         }
         _ => None,
       }
     };
     if let Some(label) = label {
-      if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.close();
-      }
+      self.close_mobile_account_window(app, &label).await;
     }
   }
 
@@ -6167,6 +6107,76 @@ impl SessionManager {
 
   fn chat_index_path(app_data_dir: &std::path::Path) -> PathBuf {
     app_data_dir.join("chat-index.json")
+  }
+
+  fn back_btn_positions_path(app_data_dir: &std::path::Path) -> PathBuf {
+    app_data_dir.join("mobile-chrome.json")
+  }
+
+  fn load_back_btn_positions_file(
+    app_data_dir: &std::path::Path,
+  ) -> HashMap<String, (f64, f64)> {
+    let mut map = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(Self::back_btn_positions_path(app_data_dir)) {
+      if let Ok(raw) = serde_json::from_str::<HashMap<String, [f64; 2]>>(&text) {
+        for (uuid, xy) in raw {
+          map.insert(uuid, (xy[0], xy[1]));
+        }
+      }
+    }
+    map
+  }
+
+  fn save_back_btn_positions_locked(locked: &InnerState) {
+    let raw: HashMap<String, [f64; 2]> = locked
+      .back_btn_positions
+      .iter()
+      .map(|(u, (x, y))| (u.clone(), [*x, *y]))
+      .collect();
+    if let Ok(text) = serde_json::to_string(&raw) {
+      let path = Self::back_btn_positions_path(&locked.app_data_dir);
+      let tmp = path.with_extension("json.tmp");
+      if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+      }
+    }
+  }
+
+  /// iOS 原生返回按钮拖动结束后落盘位置（按账号）。
+  pub async fn save_back_btn_position(&self, uuid: &str, x: f64, y: f64) {
+    let mut locked = self.inner.lock().await;
+    locked.back_btn_positions.insert(uuid.to_string(), (x, y));
+    Self::save_back_btn_positions_locked(&locked);
+  }
+
+  /// 移动端关账号窗口的统一出口：先摘原生装饰层（iOS），再关窗，
+  /// 最后清活动槽并推新快照。返回按钮 / 切账号 / 删号都走这里。
+  #[cfg(not(desktop))]
+  pub async fn close_mobile_account_window(
+    &self,
+    app: &AppHandle,
+    label: &str,
+  ) {
+    use tauri::Manager as _;
+    #[cfg(target_os = "ios")]
+    crate::ios_chrome::uninstall(app, label);
+    if let Some(win) = app.get_webview_window(label) {
+      let _ = win.close();
+    }
+    let cleared = {
+      let mut locked = self.inner.lock().await;
+      match &locked.active_slot {
+        Some(slot) if format!("account-{}", slot.view_instance_id) == label => {
+          locked.active_slot = None;
+          true
+        }
+        _ => false,
+      }
+    };
+    if cleared {
+      let snap = self.get_snapshot().await;
+      self.emit_snapshot(app, &snap);
+    }
   }
 
   fn custom_sites_path(app_data_dir: &std::path::Path) -> PathBuf {
