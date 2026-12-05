@@ -7,7 +7,7 @@ const APP_COMMANDS: &[&str] = &[
   "reorder_accounts",
   "add_glados_account",
   "update_glados_cookie",
-  "retry_account_view",
+  "export_accounts_data", "import_accounts_data", "retry_account_view",
   "refresh_all_quotas",
   "remove_account",
   "reset_account_session",

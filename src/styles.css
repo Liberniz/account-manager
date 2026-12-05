@@ -1894,3 +1894,33 @@ img.chip-logo, .logo-letter.chip-logo { width: 18px; height: 18px; font-size: 11
   opacity: 0.5;
 }
 .chip-x:hover { opacity: 1; color: var(--danger); background: rgba(0, 0, 0, 0.08); }
+
+/* ===== 移动端（iOS）：单列账号列表，账号页在独立全屏窗口打开 ===== */
+body.is-mobile .middle-column {
+  width: 100%;
+  min-width: 0;
+  border-right: none;
+}
+body.is-mobile .right-placeholder {
+  display: none;
+}
+body.is-mobile #group-panel-btn,
+body.is-mobile #proxy-settings-btn,
+body.is-mobile #check-update-btn,
+body.is-mobile .chat-search-panel {
+  display: none;
+}
+body.is-mobile .account-row {
+  min-height: 58px;
+}
+body.is-mobile .column-header {
+  padding-top: env(safe-area-inset-top);
+}
+body.is-mobile .column-footer {
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+}
+body.is-mobile .modal-card {
+  width: calc(100vw - 28px);
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+}

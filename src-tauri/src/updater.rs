@@ -268,7 +268,6 @@ fn saved_proxy_url(app: &AppHandle) -> Option<String> {
   crate::storage::normalize_proxy_url(proxy).ok().flatten()
 }
 
-#[cfg(desktop)]
 fn build_http_client(
   user_agent: &str,
   timeout_secs: u64,
@@ -294,9 +293,11 @@ async fn fetch_text_with_status(
   user_agent: &str,
   accept: Option<&str>,
 ) -> Result<(u16, String), String> {
-  #[cfg(desktop)]
   {
+    #[cfg(desktop)]
     let proxy = saved_proxy_url(app);
+    #[cfg(not(desktop))]
+    let proxy: Option<String> = None;
     let client = build_http_client(user_agent, 25, proxy.as_deref())?;
     let mut req = client.get(url);
     if let Some(acc) = accept {
@@ -814,6 +815,11 @@ pub async fn download_and_install_update(
       }
     }
 
+  }
+
+  #[cfg(not(desktop))]
+  {
+    Err("移动端请通过 SideStore 重新安装最新版 IPA".to_string())
   }
 }
 

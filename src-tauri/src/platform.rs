@@ -2,13 +2,31 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub fn current_platform_name() -> &'static str {
-  "macos"
+  #[cfg(target_os = "ios")]
+  {
+    "ios"
+  }
+  #[cfg(not(target_os = "ios"))]
+  {
+    "macos"
+  }
 }
 
 pub fn open_external_browser(url: &str) -> Result<(), String> {
   open::that_detached(url).map_err(|e| format!("打开系统浏览器失败: {e}"))
 }
 
+#[cfg(target_os = "ios")]
+pub fn verify_desktop_profile_binding(
+  _webview: &tauri::Webview,
+  _expected_uuid: Uuid,
+  _expected_dir: &Path,
+) -> impl std::future::Future<Output = Result<(), String>> + Send {
+  // iOS 上 WKWebView 类型绑定不可用；数据仓标识由构建参数直接指定，跳过二次核对。
+  async move { Ok(()) }
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn verify_desktop_profile_binding(
   webview: &tauri::Webview,
   expected_uuid: Uuid,
@@ -150,4 +168,216 @@ pub fn resolve_system_proxy() -> Option<String> {
     }
   }
   None
+}
+
+/// 导出 / 批量导入共用的单条 Cookie。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CookieEntry {
+  pub name: String,
+  pub value: String,
+  pub domain: String,
+  #[serde(default = "default_cookie_path")]
+  pub path: String,
+  #[serde(default)]
+  pub secure: bool,
+  #[serde(default, rename = "httpOnly")]
+  pub http_only: bool,
+  /// 过期时间（Unix 秒）；会话 Cookie 为 None。
+  #[serde(default)]
+  pub expires: Option<i64>,
+}
+
+fn default_cookie_path() -> String {
+  "/".to_string()
+}
+
+/// 读取某个账号 WK 数据仓里的全部 Cookie（导出用）。
+pub async fn read_store_cookies(
+  app: &tauri::AppHandle,
+  uuid_str: &str,
+) -> Result<Vec<CookieEntry>, String> {
+  let parsed = Uuid::parse_str(uuid_str).map_err(|e| format!("非法 UUID: {e}"))?;
+  let uuid_formatted = parsed.hyphenated().to_string();
+  let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<CookieEntry>, String>>();
+  let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+
+  app
+    .run_on_main_thread(move || {
+      use objc2::AnyThread;
+      use objc2_foundation::{NSArray, NSHTTPCookie, NSString, NSUUID};
+      use objc2_web_kit::WKWebsiteDataStore;
+
+      let send = |v: Result<Vec<CookieEntry>, String>| {
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+          let _ = sender.send(v);
+        }
+      };
+      let ns_str = NSString::from_str(&uuid_formatted);
+      let Some(ns_uuid) = NSUUID::initWithUUIDString(NSUUID::alloc(), &ns_str) else {
+        send(Err("构造 NSUUID 失败".to_string()));
+        return;
+      };
+      let Some(mtm) = objc2::MainThreadMarker::new() else {
+        send(Err("当前不在主线程".to_string()));
+        return;
+      };
+      let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&ns_uuid, mtm) };
+      let cookie_store = unsafe { store.httpCookieStore() };
+      let tx_inner = tx_cell.clone();
+      let block = block2::RcBlock::new(
+        move |cookies: std::ptr::NonNull<NSArray<NSHTTPCookie>>| {
+          let mut out: Vec<CookieEntry> = Vec::new();
+          unsafe {
+            for c in cookies.as_ref().iter() {
+              out.push(CookieEntry {
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                domain: c.domain().to_string(),
+                path: c.path().to_string(),
+                secure: c.isSecure(),
+                http_only: c.isHTTPOnly(),
+                expires: c.expiresDate().map(|d| d.timeIntervalSince1970() as i64),
+              });
+            }
+          }
+          if let Some(sender) = tx_inner.lock().unwrap().take() {
+            let _ = sender.send(Ok(out));
+          }
+        },
+      );
+      unsafe { cookie_store.getAllCookies(&block) };
+    })
+    .map_err(|e| format!("调度主线程读取 Cookie 失败: {e}"))?;
+
+  tokio::time::timeout(std::time::Duration::from_secs(6), rx)
+    .await
+    .map_err(|_| "读取 Cookie 超时".to_string())?
+    .map_err(|_| "读取 Cookie 中断".to_string())?
+}
+
+/// 把 Cookie 原生种入某个账号的 WK 数据仓（批量导入用，走 WKHTTPCookieStore，
+/// 不受 document.cookie 无法写 HttpOnly 的限制；返回实际种入条数）。
+pub async fn seed_store_cookies(
+  app: &tauri::AppHandle,
+  uuid_str: &str,
+  cookies: &[CookieEntry],
+) -> Result<usize, String> {
+  if cookies.is_empty() {
+    return Ok(0);
+  }
+  let parsed = Uuid::parse_str(uuid_str).map_err(|e| format!("非法 UUID: {e}"))?;
+  let uuid_formatted = parsed.hyphenated().to_string();
+  let cookies = cookies.to_vec();
+  let total = cookies.len();
+  let (tx, rx) = tokio::sync::oneshot::channel::<Result<usize, String>>();
+  let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+
+  app
+    .run_on_main_thread(move || {
+      use objc2::AnyThread;
+      use objc2::runtime::AnyObject;
+      use objc2::rc::Retained;
+      use objc2_foundation::{
+        NSArray, NSDate, NSDictionary, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires,
+        NSHTTPCookieName, NSHTTPCookiePath, NSHTTPCookiePropertyKey, NSHTTPCookieSecure,
+        NSHTTPCookieValue, NSString, NSUUID,
+      };
+      use objc2_web_kit::WKWebsiteDataStore;
+
+      let send = |v: Result<usize, String>| {
+        if let Some(sender) = tx_cell.lock().unwrap().take() {
+          let _ = sender.send(v);
+        }
+      };
+      let ns_str = NSString::from_str(&uuid_formatted);
+      let Some(ns_uuid) = NSUUID::initWithUUIDString(NSUUID::alloc(), &ns_str) else {
+        send(Err("构造 NSUUID 失败".to_string()));
+        return;
+      };
+      let Some(mtm) = objc2::MainThreadMarker::new() else {
+        send(Err("当前不在主线程".to_string()));
+        return;
+      };
+
+      let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+      // SAFETY: 属性键是 Foundation 的常量静态字符串，只读引用。
+      let (k_name, k_value, k_domain, k_path, k_secure, k_expires) = unsafe {
+        (
+          NSHTTPCookieName,
+          NSHTTPCookieValue,
+          NSHTTPCookieDomain,
+          NSHTTPCookiePath,
+          NSHTTPCookieSecure,
+          NSHTTPCookieExpires,
+        )
+      };
+      let mut built: Vec<Retained<NSHTTPCookie>> = Vec::new();
+      for entry in &cookies {
+        if entry.name.is_empty() || entry.domain.is_empty() {
+          continue;
+        }
+        let mut keys: Vec<&NSHTTPCookiePropertyKey> = Vec::new();
+        let mut vals: Vec<Retained<AnyObject>> = Vec::new();
+        let mut push = |k: &'static NSHTTPCookiePropertyKey, v: Retained<AnyObject>| {
+          keys.push(k);
+          vals.push(v);
+        };
+        let as_obj = |s: &str| -> Retained<AnyObject> {
+          Retained::into_super(Retained::into_super(NSString::from_str(s)))
+        };
+        push(k_name, as_obj(&entry.name));
+        push(k_value, as_obj(&entry.value));
+        push(k_domain, as_obj(&entry.domain));
+        push(
+          k_path,
+          as_obj(if entry.path.is_empty() { "/" } else { &entry.path }),
+        );
+        if entry.secure {
+          push(k_secure, as_obj("TRUE"));
+        }
+        if let Some(exp) = entry.expires {
+          if exp > now_secs {
+            let date = NSDate::dateWithTimeIntervalSince1970(exp as f64);
+            push(
+              k_expires,
+              Retained::into_super(Retained::into_super(date)),
+            );
+          }
+        }
+        let dict = NSDictionary::<NSHTTPCookiePropertyKey, AnyObject>::from_retained_objects(
+          &keys, &vals,
+        );
+        if let Some(cookie) = unsafe { NSHTTPCookie::cookieWithProperties(&dict) } {
+          built.push(cookie);
+        }
+      }
+      if built.is_empty() {
+        send(Ok(0));
+        return;
+      }
+      let built_count = built.len();
+      let refs: Vec<&NSHTTPCookie> = built.iter().map(|c| &**c).collect();
+      let array = NSArray::<NSHTTPCookie>::from_slice(&refs);
+      let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&ns_uuid, mtm) };
+      let cookie_store = unsafe { store.httpCookieStore() };
+      let tx_inner = tx_cell.clone();
+      let block = block2::RcBlock::new(move || {
+        if let Some(sender) = tx_inner.lock().unwrap().take() {
+          let _ = sender.send(Ok(built_count));
+        }
+      });
+      unsafe {
+        cookie_store.setCookies_completionHandler(&array, Some(&block));
+      }
+      let _ = total;
+    })
+    .map_err(|e| format!("调度主线程种入 Cookie 失败: {e}"))?;
+
+  tokio::time::timeout(std::time::Duration::from_secs(8), rx)
+    .await
+    .map_err(|_| "种入 Cookie 超时".to_string())?
+    .map_err(|_| "种入 Cookie 中断".to_string())?
 }

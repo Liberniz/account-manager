@@ -11,7 +11,6 @@ use crate::storage::{
 use crate::storage::normalize_proxy_url;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-#[cfg(desktop)]
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1242,6 +1241,43 @@ pub struct GlobalChatHit {
   pub updated_at: Option<String>,
 }
 
+/// 批量导出结果：文件路径 + JSON 全文（前端可复制走通用剪贴板）+ 统计。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountsExportResult {
+  pub path: String,
+  pub json: String,
+  pub account_count: usize,
+  pub cookie_count: usize,
+  pub failed: Vec<String>,
+}
+
+/// 批量导入文件结构（与导出 JSON 对应）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountsImportFile {
+  #[serde(default)]
+  custom_sites: Vec<CustomSiteDef>,
+  #[serde(default)]
+  accounts: Vec<ImportAccountEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportAccountEntry {
+  provider_id: String,
+  #[serde(default)]
+  alias: String,
+  #[serde(default)]
+  note: String,
+  #[serde(default)]
+  gd_domain: String,
+  #[serde(default)]
+  gd_cookie: String,
+  #[serde(default)]
+  cookies: Vec<crate::platform::CookieEntry>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSearchResult {
@@ -1555,6 +1591,8 @@ impl SessionManager {
       .filter(|e| e.paint_ready)
       .map(|e| e.account_key.clone())
       .collect::<Vec<_>>();
+    #[cfg(not(desktop))]
+    let warm_accounts: Vec<AccountKey> = Vec::new();
 
     let mut snapshot_accounts = locked.store.accounts.clone();
     snapshot_accounts.sort_by_key(|a| a.sort_order);
@@ -1617,6 +1655,10 @@ impl SessionManager {
   }
 
   /// 同步菜单栏（托盘）菜单：账号列表（点击直接切换）+ 显示窗口 / 退出。
+  #[cfg(not(desktop))]
+  pub fn refresh_tray_menu(_app: &AppHandle, _snap: &ManagerSnapshot) {}
+
+  #[cfg(desktop)]
   pub fn refresh_tray_menu(app: &AppHandle, snap: &ManagerSnapshot) {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     let Some(tray) = app.tray_by_id("main-tray") else {
@@ -1832,19 +1874,30 @@ impl SessionManager {
       }
     };
 
-    if let Some(key) = candidate {
-      let _ = self.switch_account_internal(app, key, true).await;
-    } else {
+    #[cfg(desktop)]
+    {
+      if let Some(key) = candidate {
+        let _ = self.switch_account_internal(app, key, true).await;
+      } else {
+        let snap = self.get_snapshot().await;
+        self.emit_snapshot(app, &snap);
+      }
+    }
+    #[cfg(not(desktop))]
+    {
       let snap = self.get_snapshot().await;
       self.emit_snapshot(app, &snap);
     }
 
-    let mgr_prewarm = Arc::clone(self);
-    let app_prewarm = app.clone();
-    tauri::async_runtime::spawn(async move {
-      tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-      mgr_prewarm.prewarm_next_cold_account(&app_prewarm).await;
-    });
+    #[cfg(desktop)]
+    {
+      let mgr_prewarm = Arc::clone(self);
+      let app_prewarm = app.clone();
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        mgr_prewarm.prewarm_next_cold_account(&app_prewarm).await;
+      });
+    }
   }
 
   async fn retry_pending_cleanups(&self, app: &AppHandle) {
@@ -2137,12 +2190,18 @@ impl SessionManager {
     };
 
     #[cfg(desktop)]
-    if let Some(restore_key) = warm_restore {
-      return self.switch_account_internal(app, restore_key, false).await;
+    {
+      if let Some(restore_key) = warm_restore {
+        return self.switch_account_internal(app, restore_key, false).await;
+      }
+      Ok(self.get_snapshot().await)
     }
-
-    #[cfg(desktop)]
-    Ok(self.get_snapshot().await)
+    #[cfg(not(desktop))]
+    {
+      let mut locked = self.inner.lock().await;
+      locked.selected_provider_id = provider_id.clone();
+      Ok(Self::snapshot_from_locked(&locked))
+    }
   }
 
   pub async fn add_account(
@@ -2233,7 +2292,7 @@ impl SessionManager {
       AccountKey { provider_id, uuid }
     };
 
-    self.switch_account_internal(app, created_key, false).await
+    self.switch_to(app, created_key, false).await
   }
 
   pub async fn rename_account(
@@ -2298,6 +2357,16 @@ impl SessionManager {
   }
 
   /// 重试某个预热失败账号的视图：清掉失败标记并重新预热。
+  #[cfg(not(desktop))]
+  pub async fn retry_account_view(
+    self: &Arc<Self>,
+    _app: &AppHandle,
+    _raw_provider: &str,
+    _raw_uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    Ok(self.get_snapshot().await)
+  }
+
   #[cfg(desktop)]
   pub async fn retry_account_view(
     self: &Arc<Self>,
@@ -2786,7 +2855,7 @@ impl SessionManager {
       locked.selected_provider_id = provider_id.clone();
       AccountKey { provider_id, uuid }
     };
-    self.switch_account_internal(app, created_key, false).await
+    self.switch_to(app, created_key, false).await
   }
 
   /// 更新 GLaDOS 账号的 Cookie（失效换新）：先验活再落盘，并让已有
@@ -2857,10 +2926,17 @@ impl SessionManager {
         acc.auto_alias = false;
       }
       save_store_atomic(&locked.store_path, &locked.store)?;
-      locked
-        .warm_pool
-        .get(&key)
-        .map(|e| e.webview_label.clone())
+      #[cfg(desktop)]
+      {
+        locked
+          .warm_pool
+          .get(&key)
+          .map(|e| e.webview_label.clone())
+      }
+      #[cfg(not(desktop))]
+      {
+        Option::<String>::None
+      }
     };
     if let Some(label) = warm_label {
       if let Some(wv) = app.get_webview(&label) {
@@ -3212,7 +3288,17 @@ impl SessionManager {
       let app = app.clone();
       async move {
         match &target {
-          Target::Muse(key, _) => mgr.ask_muse_member(&app, key, &prompt).await,
+          Target::Muse(key, _) => {
+            #[cfg(desktop)]
+            {
+              mgr.ask_muse_member(&app, key, &prompt).await
+            }
+            #[cfg(not(desktop))]
+            {
+              let _ = key;
+              Err("群聊中的 Muse 账号成员目前仅桌面端可用".to_string())
+            }
+          }
           Target::Api(m) => Self::ask_api_member(m, &prompt).await,
         }
       }
@@ -3549,7 +3635,7 @@ impl SessionManager {
     }
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let _ = self.delete_profile_for_key(app, &uuid).await;
-    self.switch_account_internal(app, key, false).await
+    self.switch_to(app, key, false).await
   }
 
   pub async fn remove_account(
@@ -3609,6 +3695,10 @@ impl SessionManager {
         } else {
           false
         }
+      }
+      #[cfg(not(desktop))]
+      {
+        false
       }
     };
 
@@ -3720,6 +3810,16 @@ impl SessionManager {
 
   /// 保存代理设置（仅 macOS）。代理在账号视图创建时生效，因此保存后
   /// 关闭全部已打开的账号视图，下次打开账号时按新代理重新创建。
+  #[cfg(not(desktop))]
+  pub async fn set_proxy_url(
+    self: &Arc<Self>,
+    _app: &AppHandle,
+    _raw_proxy_url: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    Err("移动端暂不支持代理设置".to_string())
+  }
+
+  #[cfg(desktop)]
   pub async fn set_proxy_url(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3764,6 +3864,16 @@ impl SessionManager {
 
   /// 开关「跟随系统代理」。与手动代理一样，切换后关闭全部已打开视图，
   /// 重新打开账号时按新的生效代理创建。
+  #[cfg(not(desktop))]
+  pub async fn set_proxy_follow_system(
+    self: &Arc<Self>,
+    _app: &AppHandle,
+    _follow: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    Err("移动端暂不支持代理设置".to_string())
+  }
+
+  #[cfg(desktop)]
   pub async fn set_proxy_follow_system(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3806,6 +3916,188 @@ impl SessionManager {
     Ok(snap)
   }
 
+  /// 批量导出全部账号：逐个读各账号 WK 数据仓的 Cookie（GLaDOS 用已存的
+  /// Cookie 串），连同别名 / 备注 / 自定义服务定义打成 JSON 写入下载目录，
+  /// JSON 全文一并返回（前端可复制，走通用剪贴板传到手机）。
+  /// 注意：导出文件等于全套登录凭证，调用方需提示用户妥善保管。
+  pub async fn export_accounts_data(
+    &self,
+    app: &AppHandle,
+  ) -> Result<AccountsExportResult, String> {
+    use tauri::Manager as _;
+    let (accounts, custom_sites) = {
+      let locked = self.inner.lock().await;
+      (locked.store.accounts.clone(), locked.custom_sites.clone())
+    };
+    let mut out_accounts: Vec<serde_json::Value> = Vec::new();
+    let mut cookie_count = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for acc in &accounts {
+      let cookies = if acc.provider_id == ProviderId::glados() {
+        Vec::new()
+      } else {
+        match crate::platform::read_store_cookies(app, &acc.uuid).await {
+          Ok(list) => list,
+          Err(e) => {
+            failed.push(format!("{}：{}", acc.alias, e));
+            Vec::new()
+          }
+        }
+      };
+      cookie_count += cookies.len();
+      out_accounts.push(serde_json::json!({
+        "providerId": acc.provider_id.as_str(),
+        "alias": acc.alias,
+        "note": acc.note,
+        "gdDomain": acc.gd_domain,
+        "gdCookie": acc.gd_cookie,
+        "cookies": cookies,
+      }));
+    }
+    let payload = serde_json::json!({
+      "app": "multi-agent-account-manager",
+      "kind": "accounts-export",
+      "version": 1,
+      "exportedAt": chrono::Utc::now().to_rfc3339(),
+      "customSites": custom_sites,
+      "accounts": out_accounts,
+    });
+    let json = serde_json::to_string_pretty(&payload)
+      .map_err(|e| format!("序列化导出数据失败: {e}"))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dir = app
+      .path()
+      .download_dir()
+      .map_err(|e| format!("找不到下载目录: {e}"))?;
+    let path = dir.join(format!("maam-accounts-export-{stamp}.json"));
+    std::fs::write(&path, &json).map_err(|e| format!("写入导出文件失败: {e}"))?;
+    Ok(AccountsExportResult {
+      path: path.to_string_lossy().to_string(),
+      json,
+      account_count: accounts.len(),
+      cookie_count,
+      failed,
+    })
+  }
+
+  /// 批量导入导出 JSON：先补齐自定义服务定义，再逐个建号并把 Cookie
+  /// 原生种入新账号的数据仓（含 HttpOnly）。同服务同别名已存在则跳过。
+  pub async fn import_accounts_data(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_json: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let file: AccountsImportFile = serde_json::from_str(raw_json.trim())
+      .map_err(|e| format!("导入内容解析失败（需要叠号的导出 JSON）: {e}"))?;
+    if file.accounts.is_empty() {
+      return Err("导入内容里没有账号".to_string());
+    }
+    {
+      let mut locked = self.inner.lock().await;
+      let mut changed = false;
+      for def in &file.custom_sites {
+        if !locked.custom_sites.iter().any(|d| d.id == def.id) {
+          locked.custom_sites.push(def.clone());
+          changed = true;
+        }
+      }
+      if changed {
+        self.reregister_custom_sites(&locked);
+        self.save_custom_sites_file(&locked);
+      }
+    }
+
+    let mut created = 0usize;
+    let mut skipped = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    let mut last_created: Option<AccountKey> = None;
+    for entry in &file.accounts {
+      let Some(provider_id) = ProviderId::parse(&entry.provider_id) else {
+        failed.push(format!("{}：未知服务 {}", entry.alias, entry.provider_id));
+        continue;
+      };
+      let exists = {
+        let locked = self.inner.lock().await;
+        !entry.alias.is_empty()
+          && locked
+            .store
+            .accounts
+            .iter()
+            .any(|a| a.provider_id == provider_id && a.alias == entry.alias)
+      };
+      if exists {
+        skipped += 1;
+        continue;
+      }
+      let before: HashSet<String> = {
+        let locked = self.inner.lock().await;
+        locked.store.accounts.iter().map(|a| a.uuid.clone()).collect()
+      };
+      let add_result = if provider_id == ProviderId::glados() {
+        self
+          .add_glados_account(app, &entry.gd_domain, &entry.gd_cookie)
+          .await
+          .map(|_| ())
+      } else {
+        self
+          .add_account(app, &entry.provider_id, &entry.alias, "")
+          .await
+          .map(|_| ())
+      };
+      if let Err(e) = add_result {
+        failed.push(format!("{}：{}", entry.alias, e));
+        continue;
+      }
+      let new_key = {
+        let locked = self.inner.lock().await;
+        locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| !before.contains(&a.uuid))
+          .map(|a| AccountKey {
+            provider_id: a.provider_id.clone(),
+            uuid: a.uuid.clone(),
+          })
+      };
+      let Some(new_key) = new_key else {
+        failed.push(format!("{}：建号后未找到新账号", entry.alias));
+        continue;
+      };
+      created += 1;
+      last_created = Some(new_key.clone());
+      if !entry.note.is_empty() {
+        let _ = self
+          .set_account_note(new_key.provider_id.as_str(), &new_key.uuid, &entry.note)
+          .await;
+      }
+      if provider_id != ProviderId::glados() && !entry.cookies.is_empty() {
+        match crate::platform::seed_store_cookies(app, &new_key.uuid, &entry.cookies).await {
+          Ok(_) => {}
+          Err(e) => failed.push(format!("{}：Cookie 种入失败（{}）", entry.alias, e)),
+        }
+      }
+    }
+
+    // 移动端逐个建号会依次打开账号窗口，导入完关掉最后一个，回到列表。
+    #[cfg(not(desktop))]
+    if let Some(key) = &last_created {
+      self.mobile_close_account_view(app, key).await;
+    }
+
+    let mut snap = self.get_snapshot().await;
+    let mut notice = format!("批量导入完成：新建 {created} 个");
+    if skipped > 0 {
+      notice += &format!("，跳过 {skipped} 个已存在");
+    }
+    if !failed.is_empty() {
+      notice += &format!("，失败 {} 个：{}", failed.len(), failed.join("；"));
+    }
+    snap.notice = Some(notice);
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   pub async fn switch_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3815,7 +4107,7 @@ impl SessionManager {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
     let key = AccountKey { provider_id, uuid };
-    self.switch_account_internal(app, key, false).await
+    self.switch_to(app, key, false).await
   }
 
   /// 托盘点击只带 uuid：先查账号所属服务，再走统一切换入口。
@@ -3838,7 +4130,7 @@ impl SessionManager {
       return Ok(self.get_snapshot().await);
     };
     let key = AccountKey { provider_id, uuid };
-    self.switch_account_internal(app, key, false).await
+    self.switch_to(app, key, false).await
   }
 
   pub async fn switch_account_by_index(
@@ -4163,6 +4455,277 @@ impl SessionManager {
     Ok(snap)
   }
 
+  /// 统一切换入口：桌面走完整的槽位/暖池流程，移动端走单窗口流程。
+  async fn switch_to(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: AccountKey,
+    cold: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    #[cfg(desktop)]
+    {
+      self.switch_account_internal(app, key, cold).await
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = cold;
+      self.mobile_switch_account(app, key).await
+    }
+  }
+
+  /// 移动端打开账号：新建全屏窗口承载账号服务页，数据仓按账号 UUID 隔离。
+  /// 注入返回按钮（点击经 maam-back scheme 拦截后关窗回到账号列表）、
+  /// GLaDOS / 导入 Cookie 脚本；打开后异步轮询身份探针回填登录态与额度。
+  #[cfg(not(desktop))]
+  pub async fn mobile_switch_account(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: AccountKey,
+  ) -> Result<ManagerSnapshot, String> {
+    use tauri::Manager as _;
+    let (account, spec) = {
+      let locked = self.inner.lock().await;
+      let account = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        .cloned()
+        .ok_or("账号不存在")?;
+      let spec = get_provider(&key.provider_id);
+      (account, spec)
+    };
+    if !spec.info.enabled {
+      return Err(format!("{} 当前待接入，暂不支持打开", spec.info.name));
+    }
+    let parsed_uuid =
+      Uuid::parse_str(&account.uuid).map_err(|_| "无效的账号 UUID".to_string())?;
+
+    // 移动端同时只开一个账号窗口：已有窗口先关。
+    {
+      let locked = self.inner.lock().await;
+      if let Some(slot) = &locked.active_slot {
+        let old_label = format!("account-{}", slot.view_instance_id);
+        if let Some(win) = app.get_webview_window(&old_label) {
+          let _ = win.close();
+        }
+      }
+    }
+
+    let vid = self.view_counter.fetch_add(1, Ordering::SeqCst);
+    let label = format!("account-{vid}");
+    let entry_url = entry_url_for(&account);
+    let gd_script = if key.provider_id == ProviderId::glados() {
+      glados_cookie_script(&account.gd_cookie, &account.gd_domain)
+    } else {
+      "void 0;".to_string()
+    };
+    let import_script = if account.import_cookie.trim().is_empty() {
+      "void 0;".to_string()
+    } else {
+      let primary = spec.allowed_hosts.first().cloned().unwrap_or_default();
+      import_cookie_script(&account.import_cookie, &spec.allowed_hosts, &primary)
+    };
+    let back_script = r#"(() => {
+  const add = () => {
+    try {
+      if (document.getElementById('__maam_back')) return;
+      const b = document.createElement('button');
+      b.id = '__maam_back';
+      b.textContent = '‹ 账号列表';
+      b.setAttribute('style', 'position:fixed;left:10px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:2147483647;padding:9px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(28,28,30,.85);color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);');
+      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); location.href = 'maam-back://close'; });
+      document.documentElement.appendChild(b);
+    } catch (_) {}
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add); else add();
+  setInterval(add, 2000);
+})();"#;
+    let init_script = format!("{gd_script}
+{import_script}
+{back_script}");
+
+    let app_for_nav = app.clone();
+    let label_for_nav = label.clone();
+    let window = tauri::webview::WebviewWindowBuilder::new(
+      app,
+      &label,
+      tauri::WebviewUrl::External(entry_url),
+    )
+    .title(spec.info.name.clone())
+    .data_store_identifier(*parsed_uuid.as_bytes())
+    .initialization_script(init_script)
+    .on_navigation(move |url| {
+      if url.scheme() == "maam-back" {
+        let app2 = app_for_nav.clone();
+        let label2 = label_for_nav.clone();
+        tauri::async_runtime::spawn(async move {
+          if let Some(win) = app2.get_webview_window(&label2) {
+            let _ = win.close();
+          }
+        });
+        false
+      } else {
+        true
+      }
+    })
+    .build()
+    .map_err(|e| format!("打开账号窗口失败: {e}"))?;
+    let _ = window.set_focus();
+
+    {
+      let mut locked = self.inner.lock().await;
+      locked.selected_provider_id = key.provider_id.clone();
+      locked
+        .last_active_per_provider
+        .insert(key.provider_id.clone(), key.clone());
+      locked.active_slot = Some(ActiveSessionSlot {
+        account_key: key.clone(),
+        view_instance_id: vid,
+        switch_seq: 0,
+        committed: true,
+      });
+    }
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+
+    // 异步探针：页面加载后分段轮询，回填登录态 / 额度 / 页面异常。
+    {
+      let mgr = Arc::clone(self);
+      let app2 = app.clone();
+      let label2 = label.clone();
+      let key2 = key.clone();
+      tauri::async_runtime::spawn(async move {
+        for delay in [2500u64, 4000, 6000] {
+          tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+          let Some(wv) = app2.get_webview(&label2) else {
+            break;
+          };
+          let Some(probe) = mgr.mobile_eval_probe(&wv).await else {
+            continue;
+          };
+          mgr.apply_page_error(&app2, &key2, probe.page_error).await;
+          if probe.is_auth {
+            let identity = if !probe.email.is_empty() {
+              Some(probe.email.clone())
+            } else if !probe.typed.is_empty() {
+              Some(probe.typed.clone())
+            } else {
+              None
+            };
+            mgr
+              .apply_detected_metadata(
+                &app2,
+                key2.clone(),
+                vid,
+                identity,
+                if probe.avatar.is_empty() {
+                  None
+                } else {
+                  Some(probe.avatar.clone())
+                },
+                if probe.quota_text.is_empty() {
+                  None
+                } else {
+                  Some(probe.quota_text.clone())
+                },
+                probe.quota_pct,
+                probe.quota_detail,
+              )
+              .await;
+            break;
+          } else if probe.logged_out {
+            mgr.apply_logged_out_state(&app2, key2.clone(), vid).await;
+            break;
+          }
+        }
+      });
+    }
+    Ok(snap)
+  }
+
+  /// 移动端关闭当前账号窗口（删号 / 清理重登时用）。
+  #[cfg(not(desktop))]
+  pub async fn mobile_close_account_view(&self, app: &AppHandle, key: &AccountKey) {
+    use tauri::Manager as _;
+    let label = {
+      let mut locked = self.inner.lock().await;
+      match &locked.active_slot {
+        Some(slot) if &slot.account_key == key => {
+          let label = format!("account-{}", slot.view_instance_id);
+          locked.active_slot = None;
+          Some(label)
+        }
+        _ => None,
+      }
+    };
+    if let Some(label) = label {
+      if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+      }
+    }
+  }
+
+  /// 移动端身份探针：与桌面同一份 JS，解析出登录态与额度字段。
+  #[cfg(not(desktop))]
+  async fn mobile_eval_probe(&self, webview: &tauri::Webview) -> Option<DesktopProbeResult> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_cell = Arc::new(std::sync::Mutex::new(Some(tx)));
+    let tx_inner = Arc::clone(&tx_cell);
+    webview
+      .eval_with_callback(IDENTITY_PROBE_JS, move |raw| {
+        if let Some(sender) = tx_inner.lock().unwrap().take() {
+          let _ = sender.send(raw);
+        }
+      })
+      .ok()?;
+    let raw = tokio::time::timeout(std::time::Duration::from_millis(1500), rx)
+      .await
+      .ok()?
+      .ok()?;
+    let inner_json = serde_json::from_str::<String>(&raw).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&inner_json).ok()?;
+    let get_str = |k: &str| {
+      val
+        .get(k)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+    };
+    Some(DesktopProbeResult {
+      is_auth: val.get("auth").and_then(|v| v.as_bool()).unwrap_or(false),
+      logged_out: val
+        .get("loggedOut")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false),
+      typed: get_str("typed"),
+      email: get_str("email"),
+      avatar: get_str("avatar"),
+      quota_text: get_str("quotaText"),
+      quota_pct: val
+        .get("quotaPct")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.min(100) as u8),
+      quota_detail: val
+        .get("quotaDetail")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value::<QuotaDetail>(v.clone()).ok())
+        .filter(|d| !d.plan_label.trim().is_empty() || !d.plan_value.trim().is_empty()),
+      pending_hotkey: val
+        .get("pendingHotkey")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u8),
+      session_state: get_str("sessionState"),
+      pending_detail: get_str("pendingDetail"),
+      page_error: val
+        .get("pageError")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false),
+    })
+  }
+
+  #[cfg(desktop)]
   async fn switch_account_internal(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -5450,6 +6013,7 @@ impl SessionManager {
   }
 
   /// 冷账号：临时拉起一个隐藏视图（与额度探测同款脚手架），搜完即关。
+  #[cfg(desktop)]
   async fn search_via_transient_view(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -5502,6 +6066,7 @@ impl SessionManager {
   }
 
   /// 搜一个账号：有活视图直接用，没有就走临时视图。
+  #[cfg(desktop)]
   async fn search_one_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -5736,6 +6301,22 @@ impl SessionManager {
 
   /// 全局聊天搜索：逐个 Muse 账号拉会话列表，按标题/预览匹配关键词。
   /// 活视图账号先搜（快），冷账号逐个临时加载（慢），结果按更新时间倒序。
+  #[cfg(not(desktop))]
+  pub async fn search_global_chats(
+    self: &Arc<Self>,
+    _app: &AppHandle,
+    _query: &str,
+  ) -> Result<GlobalSearchResult, String> {
+    // 移动端 v1 不做全局聊天搜索（无瞬态探针视图）。
+    Ok(GlobalSearchResult {
+      results: Vec::new(),
+      searched_count: 0,
+      cached_count: 0,
+      failed_aliases: Vec::new(),
+    })
+  }
+
+  #[cfg(desktop)]
   pub async fn search_global_chats(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -5754,6 +6335,7 @@ impl SessionManager {
     result
   }
 
+  #[cfg(desktop)]
   async fn search_global_chats_inner(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -5870,7 +6452,17 @@ impl SessionManager {
         let is_active =
           locked.active_slot.as_ref().map(|s| &s.account_key) == Some(&key);
         if is_active {
-          locked.warm_pool.get(&key).map(|e| e.webview_label.clone())
+          #[cfg(desktop)]
+          {
+            locked.warm_pool.get(&key).map(|e| e.webview_label.clone())
+          }
+          #[cfg(not(desktop))]
+          {
+            locked
+              .active_slot
+              .as_ref()
+              .map(|s| format!("account-{}", s.view_instance_id))
+          }
         } else {
           None
         }
@@ -5897,6 +6489,14 @@ impl SessionManager {
         || locked
           .transient_probes
           .contains(&(key.clone(), view_instance_id))
+    }
+    #[cfg(not(desktop))]
+    {
+      locked
+        .active_slot
+        .as_ref()
+        .map(|s| &s.account_key == key && s.view_instance_id == view_instance_id)
+        .unwrap_or(false)
     }
   }
 
@@ -6345,7 +6945,6 @@ impl SessionManager {
   }
 }
 
-#[cfg(desktop)]
 struct DesktopProbeResult {
   is_auth: bool,
   logged_out: bool,

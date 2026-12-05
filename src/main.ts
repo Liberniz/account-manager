@@ -15,6 +15,7 @@ import type {
   GroupData,
   ChatGroupView,
   GlobalSearchResult,
+  AccountsExportResult,
 } from "./types";
 
 type ModalMode =
@@ -28,6 +29,7 @@ type ModalMode =
   | { kind: "notify"; status: string; testNote: string }
   | { kind: "add-site"; nameDraft: string; urlDraft: string }
   | { kind: "remove-site"; defId: string; name: string; accountCount: number }
+  | { kind: "transfer"; exportInfo: string; exportJson: string; busy: boolean; error: string }
   | { kind: "update" };
 
 const PROVIDER_LOGOS: Record<ProviderId, { src: string; fullBleed: boolean }> = {
@@ -620,6 +622,28 @@ function renderModal(provider: ProviderInfo): string {
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
+  if (modal.kind === "transfer") {
+    return `
+      <div class="inline-modal" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-title">账号迁移（批量导出 / 导入）</div>
+          <div class="modal-desc">导出：把全部账号的登录 Cookie 打包成一个 JSON 文件，保存到「下载」文件夹。<b>这个文件等于全套登录凭证</b>，请用隔空投送等直连方式传到手机、用完删除，不要过网盘或聊天软件。</div>
+          <div class="modal-footer" style="justify-content:flex-start; margin-top:10px;">
+            <button id="transfer-export-btn" class="btn primary" type="button" ${modal.busy ? "disabled" : ""}>导出全部账号</button>
+            <button id="transfer-copy-btn" class="btn" type="button" ${modal.exportJson ? "" : "disabled"}>复制导出内容</button>
+          </div>
+          ${modal.exportInfo ? `<div class="modal-desc" style="margin-top:8px; white-space:pre-wrap;">${escapeHtml(modal.exportInfo)}</div>` : ""}
+          <div class="modal-desc" style="margin-top:16px; margin-bottom:6px;">导入：粘贴另一台设备导出的 JSON，一次性建好全部账号并种入 Cookie（含 HttpOnly），打开即已登录。同服务同别名的账号会跳过。</div>
+          <textarea id="transfer-import-input" class="modal-input modal-textarea" rows="4" placeholder="粘贴导出 JSON"></textarea>
+          ${modal.error ? `<div class="modal-desc" style="color:var(--danger, #d33); margin-top:6px;">${escapeHtml(modal.error)}</div>` : ""}
+          <div class="modal-footer">
+            <button id="modal-cancel-btn" class="btn" type="button">关闭</button>
+            <button id="transfer-import-btn" class="btn primary" type="button" ${modal.busy ? "disabled" : ""}>导入</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
   if (modal.kind === "add") {
     return `
       <div class="inline-modal" role="dialog" aria-modal="true">
@@ -1124,6 +1148,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
     <div class="column-footer">
       <span class="footer-brand"><img src="/logos/app-logo.svg" alt="" class="footer-brand-img" draggable="false" />叠号</span>
       <span class="footer-spacer"></span>
+      <button id="transfer-btn" class="footer-util-btn" title="账号批量导出 / 导入（迁移到手机）" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>迁移</span></button>
       <button id="group-panel-btn" class="footer-util-btn" title="多账号群聊协作" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>群聊</span></button>
       <button id="notify-settings-btn" class="footer-util-btn" title="系统通知设置" type="button">${ICON_BELL}<span>通知</span></button>
       <button id="proxy-settings-btn" class="footer-util-btn ${state.proxyUrl ? "proxy-active" : ""}" title="${state.proxyUrl ? `代理：${escapeHtml(state.proxyUrl)}` : "代理设置"}" type="button">${ICON_PROXY}<span>代理</span>${state.proxyUrl ? `<span class="update-dot"></span>` : ""}</button>
@@ -1754,6 +1779,7 @@ function render(): void {
   if (!root || !snapshot) return;
 
   const provider = currentProvider(snapshot);
+  document.body.classList.toggle("is-mobile", snapshot.platform === "ios");
 
     root.innerHTML = `
       <div class="desktop-shell">
@@ -1843,6 +1869,61 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-panel-btn")?.addEventListener("click", () => {
     void openGroupPanel();
+  });
+
+  document.querySelector("#transfer-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "none") return;
+    await setModal({ kind: "transfer", exportInfo: "", exportJson: "", busy: false, error: "" });
+  });
+
+  document.querySelector("#transfer-export-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "transfer" || modal.busy) return;
+    modal = { ...modal, busy: true, error: "" };
+    rerenderPreservingScroll();
+    try {
+      const res = await invoke<AccountsExportResult>("export_accounts_data");
+      if (modal.kind !== "transfer") return;
+      let info = `已导出 ${res.accountCount} 个账号、${res.cookieCount} 条 Cookie\n文件：${res.path}`;
+      if (res.failed.length > 0) info += `\n读取失败：${res.failed.join("；")}`;
+      modal = { ...modal, busy: false, exportInfo: info, exportJson: res.json };
+    } catch (err) {
+      if (modal.kind !== "transfer") return;
+      modal = { ...modal, busy: false, error: String(err) };
+    }
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector("#transfer-copy-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "transfer" || !modal.exportJson) return;
+    try {
+      await navigator.clipboard.writeText(modal.exportJson);
+      modal = { ...modal, exportInfo: modal.exportInfo + "\n已复制到剪贴板（与 iPhone 通用剪贴板同步时可直接在手机上粘贴导入）" };
+    } catch {
+      modal = { ...modal, error: "复制失败，请用导出文件传输" };
+    }
+    rerenderPreservingScroll();
+  });
+
+  document.querySelector("#transfer-import-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "transfer" || modal.busy) return;
+    const input = document.querySelector<HTMLTextAreaElement>("#transfer-import-input");
+    const json = (input?.value ?? "").trim();
+    if (!json) {
+      modal = { ...modal, error: "先粘贴导出 JSON 再点导入" };
+      rerenderPreservingScroll();
+      return;
+    }
+    modal = { ...modal, busy: true, error: "" };
+    rerenderPreservingScroll();
+    try {
+      await callCommand("import_accounts_data", { json });
+      await setModal({ kind: "none" });
+    } catch (err) {
+      if (modal.kind === "transfer") {
+        modal = { ...modal, busy: false, error: String(err) };
+        rerenderPreservingScroll();
+      }
+    }
   });
   if (groupPanelOpen) bindGroupPanel();
   document.querySelector("#notify-settings-btn")?.addEventListener("click", async () => {

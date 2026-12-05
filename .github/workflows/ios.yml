@@ -1,0 +1,62 @@
+name: Build iOS IPA
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    name: iOS unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: npm ci
+      - name: Init iOS project
+        run: npm run tauri -- ios init --ci
+      - name: Build unsigned IPA
+        run: npm run tauri -- ios build --no-sign --ci
+      - name: Collect IPA
+        run: |
+          set -e
+          ipa=$(find src-tauri/gen/apple -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ]; then
+            app=$(find src-tauri/gen/apple -name '*.app' -type d | head -n 1)
+            if [ -z "$app" ]; then
+              echo "Neither .ipa nor .app found" >&2
+              find src-tauri/gen/apple -maxdepth 4 | head -n 50 >&2
+              exit 1
+            fi
+            mkdir -p Payload
+            cp -R "$app" Payload/
+            zip -qry account-manager-ios-unsigned.ipa Payload
+          else
+            cp "$ipa" account-manager-ios-unsigned.ipa
+          fi
+          ls -la account-manager-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-unsigned-ipa
+          path: account-manager-ios-unsigned.ipa
+          if-no-files-found: error
+      - name: Attach IPA to Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --clobber || gh release create "${{ github.ref_name }}" account-manager-ios-unsigned.ipa --title "${{ github.ref_name }}" --notes "iOS unsigned IPA + desktop builds"

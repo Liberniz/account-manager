@@ -152,3 +152,11 @@ export interface GroupData {
   groups: ChatGroupView[];
   runs: Record<string, string>;
 }
+
+export interface AccountsExportResult {
+  path: string;
+  json: string;
+  accountCount: number;
+  cookieCount: number;
+  failed: string[];
+}

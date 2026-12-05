@@ -58,6 +58,23 @@ async fn set_account_note(
 }
 
 #[tauri::command]
+async fn export_accounts_data(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+) -> Result<crate::session_manager::AccountsExportResult, String> {
+  mgr.export_accounts_data(&app).await
+}
+
+#[tauri::command]
+async fn import_accounts_data(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  json: String,
+) -> Result<ManagerSnapshot, String> {
+  mgr.import_accounts_data(&app, &json).await
+}
+
+#[tauri::command]
 async fn retry_account_view(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -338,6 +355,7 @@ async fn open_notification_settings() -> Result<(), String> {
     .map_err(|e| format!("打开系统设置失败: {e}"))
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .setup(|app| {
@@ -346,6 +364,7 @@ pub fn run() {
       app.manage(Arc::clone(&session_mgr));
 
       // 菜单栏常驻图标：菜单含账号列表（点击直接切换），内容随状态快照刷新。
+      #[cfg(desktop)]
       {
         use tauri::menu::{Menu, MenuItem};
         use tauri::tray::TrayIconBuilder;
@@ -384,6 +403,7 @@ pub fn run() {
         tray_builder.build(app)?;
       }
 
+      #[cfg(desktop)]
       {
         let main_window = tauri::window::WindowBuilder::new(app, "main")
           .title(APP_TITLE)
@@ -467,6 +487,18 @@ pub fn run() {
         });
       }
 
+      // 移动端：主窗口自身即管理界面（无子视图 / 托盘概念）。
+      #[cfg(mobile)]
+      {
+        tauri::webview::WebviewWindowBuilder::new(
+          app,
+          "main",
+          tauri::WebviewUrl::App("index.html".into()),
+        )
+        .title(APP_TITLE)
+        .build()?;
+      }
+
       let app_for_boot = app.handle().clone();
       let mgr_for_boot = Arc::clone(&session_mgr);
       tauri::async_runtime::spawn(async move {
@@ -491,6 +523,8 @@ pub fn run() {
       reorder_accounts,
       add_glados_account,
       update_glados_cookie,
+      export_accounts_data,
+      import_accounts_data,
       retry_account_view,
       refresh_all_quotas,
       remove_account,
