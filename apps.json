@@ -1,0 +1,38 @@
+{
+  "name": "叠号 · Account Manager",
+  "identifier": "com.ldjx.accountmanager.source",
+  "subtitle": "叠号 iOS 版官方源（SideStore 更新）",
+  "apps": [
+    {
+      "name": "叠号",
+      "bundleIdentifier": "com.ldjx.accountmanager",
+      "developerName": "Liberniz",
+      "subtitle": "Muse / GLaDOS 多账号切号",
+      "localizedDescription": "多账号切号工具的 iOS 版：账号列表、点开即用独立窗口打开各账号，支持从电脑端批量导入登录状态。",
+      "iconURL": "https://raw.githubusercontent.com/Liberniz/account-manager/main/src-tauri/icons/icon.png",
+      "versions": [
+        {
+          "version": "0.11.7",
+          "date": "2026-12-05T04:32:02Z",
+          "localizedDescription": "修 iOS 额度抓不到：补注入额度抓取脚本，探针轮询延长。",
+          "downloadURL": "https://github.com/Liberniz/account-manager/releases/download/v0.11.7/account-manager-ios-unsigned.ipa",
+          "size": 3441661,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "0.11.6",
+          "date": "2026-12-05T03:43:41Z",
+          "localizedDescription": "修 iOS 列表滑不动、同账号点第二次没反应；返回按钮改可拖动。",
+          "downloadURL": "https://github.com/Liberniz/account-manager/releases/download/v0.11.6/account-manager-ios-unsigned.ipa",
+          "size": 3437124,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
