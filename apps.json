@@ -12,6 +12,14 @@
       "iconURL": "https://raw.githubusercontent.com/Liberniz/account-manager/main/src-tauri/icons/icon.png",
       "versions": [
         {
+          "version": "0.11.12",
+          "date": "2026-12-05T16:56:24Z",
+          "localizedDescription": "修手机端导出（写文件改为尽力而为）；含原生返回按钮/加载浮层/进度条、iOS 通知委托、延迟 5 秒测试、额度轮询修复。",
+          "downloadURL": "https://github.com/Liberniz/account-manager/releases/download/v0.11.12/account-manager-ios-unsigned.ipa",
+          "size": 3475744,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.11.7",
           "date": "2026-12-05T04:32:02Z",
           "localizedDescription": "修 iOS 额度抓不到：补注入额度抓取脚本，探针轮询延长。",
