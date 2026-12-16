@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "叠号",
-  "version": "0.11.12",
-  "identifier": "com.ldjx.accountmanager",
+  "productName": "叠号·自用",
+  "version": "0.11.13",
+  "identifier": "com.enoch.diehao",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
