@@ -141,6 +141,7 @@ define_class!(
         let retry = load_ptr(&iv.retry_button);
         if !retry.is_null() {
           let _: () = msg_send![retry, setHidden: true];
+      let _: () = msg_send![retry, setAutoresizingMask: 45usize];
         }
         let wk = load_ptr(&iv.webview);
         if !wk.is_null() {
@@ -417,6 +418,7 @@ pub fn install(
       let overlay: *mut AnyObject = msg_send![overlay, initWithFrame: safe];
       let bg: *mut AnyObject = msg_send![class!(UIColor), systemBackgroundColor];
       let _: () = msg_send![overlay, setBackgroundColor: bg];
+      let _: () = msg_send![overlay, setAutoresizingMask: 18usize];
       let _: () = msg_send![superview, addSubview: overlay];
       let _: () = msg_send![overlay, release];
       iv.overlay.store(overlay as usize, Ordering::SeqCst);
@@ -438,6 +440,8 @@ pub fn install(
       let _: () = msg_send![spinner, setFrame: spin_frame];
       let spin_color: *mut AnyObject = msg_send![class!(UIColor), secondaryLabelColor];
       let _: () = msg_send![spinner, setColor: spin_color];
+      let _: () = msg_send![spinner, setUserInteractionEnabled: false];
+      let _: () = msg_send![spinner, setAutoresizingMask: 45usize];
       let _: () = msg_send![spinner, startAnimating];
       let _: () = msg_send![overlay, addSubview: spinner];
       let _: () = msg_send![spinner, release];
@@ -463,6 +467,7 @@ pub fn install(
       let _: () = msg_send![name_label, setFont: font];
       let label_color: *mut AnyObject = msg_send![class!(UIColor), labelColor];
       let _: () = msg_send![name_label, setTextColor: label_color];
+      let _: () = msg_send![name_label, setAutoresizingMask: 45usize];
       let _: () = msg_send![overlay, addSubview: name_label];
       let _: () = msg_send![name_label, release];
       iv.overlay_label.store(name_label as usize, Ordering::SeqCst);
@@ -542,8 +547,14 @@ pub fn install(
       let pan: *mut AnyObject = msg_send![class!(UIPanGestureRecognizer), alloc];
       let pan: *mut AnyObject =
         msg_send![pan, initWithTarget: target_ptr, action: sel!(handlePan:)];
+      // cancelsTouchesInView 必须关：默认开时，轻点只要带一点滑动
+      // 就会触发 pan 识别并取消按钮的 touch，TouchUpInside 不再
+      // 送达，表现为返回按钮「有时候点不动」。关掉后拖动结束的
+      // TouchUpInside 由 handleBackTap 的 350ms 吞点击兜底。
+      let _: () = msg_send![pan, setCancelsTouchesInView: false];
       let _: () = msg_send![button, addGestureRecognizer: pan];
       let _: () = msg_send![pan, release];
+      let _: () = msg_send![button, setAutoresizingMask: 45usize];
       let _: () = msg_send![superview, addSubview: button];
       iv.button.store(button as usize, Ordering::SeqCst);
 
@@ -562,6 +573,8 @@ pub fn install(
       let bar: *mut AnyObject = msg_send![bar, initWithFrame: bar_frame];
       let bar_color: *mut AnyObject = msg_send![class!(UIColor), systemBlueColor];
       let _: () = msg_send![bar, setBackgroundColor: bar_color];
+      let _: () = msg_send![bar, setUserInteractionEnabled: false];
+      let _: () = msg_send![bar, setAutoresizingMask: 2usize];
       let _: () = msg_send![superview, addSubview: bar];
       let _: () = msg_send![bar, release];
       iv.progress.store(bar as usize, Ordering::SeqCst);
@@ -590,6 +603,10 @@ pub fn uninstall(app: &AppHandle, label: &str) {
     return;
   };
   if let Some(win) = app.get_webview_window(label) {
+    // with_webview 异步派发到主线程：target 必须在闭包里摘完
+    // KVO 和视图之后再释放，不能派发完就在调用线程释放（闭包
+    // 随后解引用的是已释放对象）。闭包若因窗口已销毁没被执行，
+    // target 泄漏一份——比 use-after-free 安全。
     let _ = win.with_webview(move |pw| {
       unsafe {
         let target_ptr = raw as *mut AnyObject;
@@ -609,11 +626,13 @@ pub fn uninstall(app: &AppHandle, label: &str) {
             let _: () = msg_send![v, removeFromSuperview];
           }
         }
+        let _ = Retained::from_raw(raw as *mut ChromeTarget);
       }
     });
-  }
-  unsafe {
-    let _ = Retained::from_raw(raw as *mut ChromeTarget);
+  } else {
+    unsafe {
+      let _ = Retained::from_raw(raw as *mut ChromeTarget);
+    }
   }
 }
 
