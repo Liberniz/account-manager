@@ -12,6 +12,14 @@
       "iconURL": "https://raw.githubusercontent.com/Liberniz/account-manager/main/src-tauri/icons/icon.png",
       "versions": [
         {
+          "version": "0.11.15",
+          "date": "2026-12-29T05:43:44Z",
+          "localizedDescription": "修返回按钮有时候点不动：拖动手势不再吃掉带滑动的轻点。顺带进度条不挡触摸、装饰层跟随旋转。",
+          "downloadURL": "https://github.com/Liberniz/account-manager/releases/download/v0.11.15/account-manager-ios-unsigned.ipa",
+          "size": 3476419,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.11.14",
           "date": "2026-12-16T22:42:29Z",
           "localizedDescription": "应用身份独立：新 bundle ID com.enoch.diehao、显示名「叠号·自用」，与上游版可同机共存。升级须按迁移步骤搬数据，勿直接覆盖旧版。",
